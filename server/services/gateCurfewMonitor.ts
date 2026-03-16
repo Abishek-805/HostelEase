@@ -1,13 +1,34 @@
 import GatePass from '../models/GatePass';
 import StudentGateState from '../models/StudentGateState';
 import GateLog from '../models/GateLog';
+import CurfewConfig from '../models/CurfewConfig';
 import { GATE_CAMPUS_CUTOFF_HOUR, GATE_CAMPUS_CUTOFF_MINUTE, GATE_CURFEW_CHECK_INTERVAL_MS } from '../config/gate';
 
 let intervalRef: NodeJS.Timeout | null = null;
+let configCache: { curfewHour: number; curfewMinute: number } | null = null;
+let configCacheAt = 0;
 
-function getCutoffDate(now: Date): Date {
+async function getCurfewConfig(): Promise<{ curfewHour: number; curfewMinute: number }> {
+  const now = Date.now();
+  if (configCache && now - configCacheAt < 60_000) {
+    return configCache;
+  }
+
+  const config = await CurfewConfig.findOne({ key: 'default' })
+    .select('curfewHour curfewMinute')
+    .lean<{ curfewHour: number; curfewMinute: number }>();
+
+  configCache = {
+    curfewHour: config?.curfewHour ?? GATE_CAMPUS_CUTOFF_HOUR,
+    curfewMinute: config?.curfewMinute ?? GATE_CAMPUS_CUTOFF_MINUTE,
+  };
+  configCacheAt = now;
+  return configCache;
+}
+
+function getCutoffDate(now: Date, curfewHour: number, curfewMinute: number): Date {
   const cutoff = new Date(now);
-  cutoff.setHours(GATE_CAMPUS_CUTOFF_HOUR, GATE_CAMPUS_CUTOFF_MINUTE, 0, 0);
+  cutoff.setHours(curfewHour, curfewMinute, 0, 0);
   return cutoff;
 }
 
@@ -46,7 +67,8 @@ async function lockStateAndPass(userId: string, gatePassId: string, reason: stri
 
 export async function runCurfewMonitorCycle(): Promise<void> {
   const now = new Date();
-  const cutoff = getCutoffDate(now);
+  const config = await getCurfewConfig();
+  const cutoff = getCutoffDate(now, config.curfewHour, config.curfewMinute);
 
   const outsideLateStates = await StudentGateState.find({
     currentState: 'OUTSIDE_CAMPUS',
@@ -76,7 +98,7 @@ export async function runCurfewMonitorCycle(): Promise<void> {
         .sort({ expectedReturnTime: -1 });
 
       if (activePass && !activePass.enteredHostelAt) {
-        await lockStateAndPass(state.userId.toString(), activePass.gatePassId, 'INSIDE_CAMPUS_AFTER_1930_WITHOUT_HOSTEL_ENTRY');
+        await lockStateAndPass(state.userId.toString(), activePass.gatePassId, 'INSIDE_CAMPUS_AFTER_CURFEW_WITHOUT_HOSTEL_ENTRY');
       }
     }
   }

@@ -15,7 +15,7 @@ const signToken = (user: any) => {
   return jwt.sign(
     {
       id: user._id,
-      role: user.role,
+      role: String(user.role).toLowerCase(),
       hostelBlock: user.hostelBlock,
     },
     JWT_SECRET,
@@ -179,7 +179,7 @@ router.post("/login", async (req, res) => {
       return res.status(400).json({ error: "Invalid Register Number / Staff ID" });
     }
 
-    if (role && user.role !== role) {
+    if (role && user.role.toLowerCase() !== String(role).toLowerCase()) {
       console.log(`Role mismatch for ${normalizedRegisterId}: expected ${role}, found ${user.role}`);
       return res.status(403).json({ error: "Role mismatch" });
     }
@@ -203,7 +203,7 @@ router.post("/login", async (req, res) => {
     const token = jwt.sign(
       {
         id: user._id,
-        role: user.role,
+        role: String(user.role).toLowerCase(),
         hostelBlock: user.hostelBlock, // ✅ IMPORTANT
       },
       JWT_SECRET,

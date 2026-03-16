@@ -1,6 +1,6 @@
 import { NextFunction, Request, Response } from 'express';
 
-export type AppRole = 'student' | 'admin' | 'gatekeeper';
+export type AppRole = 'student' | 'admin' | 'gatekeeper' | 'STUDENT' | 'ADMIN' | 'GATEKEEPER';
 
 interface RoleUser {
   id: string;
@@ -21,12 +21,13 @@ export function requireRoles(
       return res.status(401).json({ error: 'Unauthorized' });
     }
 
-    const currentRole = req.user.role;
+    const currentRole = req.user.role.toLowerCase();
     if (options.allowAdminOverride !== false && currentRole === 'admin') {
       return next();
     }
 
-    if (!roles.includes(currentRole)) {
+    const authorizedRoles = roles.map(r => r.toLowerCase());
+    if (!authorizedRoles.includes(currentRole)) {
       return res.status(403).json({ error: 'Forbidden: insufficient role permission' });
     }
 

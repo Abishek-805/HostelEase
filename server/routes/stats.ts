@@ -13,7 +13,7 @@ const router = express.Router();
 
 router.get("/admin", authMiddleware, async (req: any, res) => {
     try {
-        if (req.user.role !== "admin") {
+        if (req.user.role?.toLowerCase() !== "admin") {
             return res.status(403).json({ message: "Admins only" });
         }
 

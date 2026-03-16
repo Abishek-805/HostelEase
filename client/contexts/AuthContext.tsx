@@ -5,6 +5,14 @@ import { logger } from "@/lib/logger";
 
 type UserRole = "student" | "admin" | "gatekeeper";
 
+function normalizeUserRole(role: unknown): UserRole {
+  const normalized = typeof role === "string" ? role.trim().toLowerCase() : "student";
+  if (normalized === "admin" || normalized === "gatekeeper") {
+    return normalized;
+  }
+  return "student";
+}
+
 interface User {
   id: string;
   registerId: string;
@@ -81,10 +89,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // If we have both user and token, try to validate the token
       if (storedUser && storedToken) {
         try {
+          const parsedUser = JSON.parse(storedUser) as User;
+          const normalizedUser: User = {
+            ...parsedUser,
+            role: normalizeUserRole(parsedUser.role),
+          };
+          // Keep storage normalized to avoid future mismatches.
+          await AsyncStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(normalizedUser));
           // Try to make a test request to see if token is valid
           // We'll do this implicitly - just load the user
           // If the token is expired, the first query will catch it and clear everything
-          setUser(JSON.parse(storedUser));
+          setUser(normalizedUser);
         } catch (err) {
           console.error("Failed to parse stored user:", err);
           await AsyncStorage.removeItem(AUTH_STORAGE_KEY);
@@ -119,10 +134,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       logger.info(`Login successful for ${normalizedRegisterId}`);
-      await AsyncStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(data.user));
+      const normalizedUser: User = {
+        ...data.user,
+        role: normalizeUserRole(data.user?.role),
+      };
+
+      await AsyncStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(normalizedUser));
       await AsyncStorage.setItem(AUTH_TOKEN_KEY, data.token);
       logger.debug("Auth token stored");
-      setUser(data.user);
+      setUser(normalizedUser);
       return { success: true };
     } catch (err) {
       console.error("🔴 Login network error:", err);
@@ -140,11 +160,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { success: false, error: responseData.error || "Registration failed" };
       }
 
-      await AsyncStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(responseData.user));
+      const normalizedUser: User = {
+        ...responseData.user,
+        role: normalizeUserRole(responseData.user?.role),
+      };
+
+      await AsyncStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(normalizedUser));
       if (responseData.token) {
         await AsyncStorage.setItem(AUTH_TOKEN_KEY, responseData.token);
       }
-      setUser(responseData.user);
+      setUser(normalizedUser);
       return { success: true };
     } catch {
       return { success: false, error: "Network error. Please try again." };

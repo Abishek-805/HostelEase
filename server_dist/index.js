@@ -45,13 +45,18 @@ var init_User = __esm({
       password: { type: String, required: true },
       role: {
         type: String,
-        enum: ["student", "admin"],
+        enum: ["student", "admin", "gatekeeper", "STUDENT", "ADMIN", "GATEKEEPER"],
         required: true
       },
       hostelBlock: {
         type: String,
         required: true
         // 🔥 VERY IMPORTANT
+      },
+      gateNumber: {
+        type: Number,
+        min: 1,
+        max: 11
       },
       roomNumber: { type: String },
       phone: { type: String },
@@ -89,7 +94,7 @@ if (!globalThis.TextDecoder) {
 console.log("\u2705 TextEncoder Polyfill Applied");
 
 // server/index.ts
-var import_express15 = __toESM(require("express"));
+var import_express21 = __toESM(require("express"));
 
 // server/routes.ts
 var import_node_http = require("node:http");
@@ -131,8 +136,8 @@ async function connectToDatabase() {
     const opts = {
       bufferCommands: false
     };
-    cached.promise = import_mongoose.default.connect(MONGODB_URI, opts).then((mongoose14) => {
-      return mongoose14;
+    cached.promise = import_mongoose.default.connect(MONGODB_URI, opts).then((mongoose28) => {
+      return mongoose28;
     });
   }
   try {
@@ -298,6 +303,36 @@ var RoomSchema = new import_mongoose3.Schema({
 });
 var Room_default = import_mongoose3.default.models.Room || import_mongoose3.default.model("Room", RoomSchema);
 
+// server/models/GateConfig.ts
+var import_mongoose4 = __toESM(require("mongoose"));
+var GateConfigSchema = new import_mongoose4.Schema(
+  {
+    gateNumber: {
+      type: Number,
+      required: true,
+      unique: true,
+      min: 1,
+      max: 11,
+      index: true
+    },
+    gateCode: {
+      type: String,
+      required: true,
+      trim: true
+    },
+    assigned: {
+      type: Boolean,
+      default: false,
+      required: true,
+      index: true
+    }
+  },
+  {
+    timestamps: true
+  }
+);
+var GateConfig_default = import_mongoose4.default.models.GateConfig || import_mongoose4.default.model("GateConfig", GateConfigSchema);
+
 // server/middleware/auth.ts
 var import_jsonwebtoken = __toESM(require("jsonwebtoken"));
 var authMiddleware = (req, res, next) => {
@@ -310,6 +345,7 @@ var authMiddleware = (req, res, next) => {
     console.log(`\u{1F7E2} authMiddleware: Auth header found: ${authHeader.substring(0, 30)}...`);
     const token = authHeader.split(" ")[1];
     const decoded = import_jsonwebtoken.default.verify(token, JWT_SECRET);
+    decoded.role = String(decoded.role).toLowerCase();
     console.log(`\u2705 authMiddleware: Token verified for user ${decoded.id}, role: ${decoded.role}`);
     req.user = decoded;
     next();
@@ -326,7 +362,7 @@ var signToken = (user) => {
   return import_jsonwebtoken2.default.sign(
     {
       id: user._id,
-      role: user.role,
+      role: String(user.role).toLowerCase(),
       hostelBlock: user.hostelBlock
     },
     JWT_SECRET,
@@ -343,12 +379,39 @@ router.post("/register", async (req, res) => {
       phone,
       role,
       roomNumber,
-      hostelBlock
+      hostelBlock,
+      gateNumber,
+      gateCode
     } = req.body;
     console.log("Register Attempt:", req.body);
-    if (!registerId || !password || !name || !role || !hostelBlock) {
-      console.log("Missing fields:", { registerId, password, name, role, hostelBlock });
+    const requiresHostelBlock = role === "student" || role === "admin";
+    if (!registerId || !password || !name || !role || requiresHostelBlock && !hostelBlock) {
+      console.log("Missing fields:", { registerId, password, name, role, hostelBlock, gateNumber });
       return res.status(400).json({ error: "Missing required fields" });
+    }
+    let normalizedGateNumber;
+    if (role === "gatekeeper") {
+      normalizedGateNumber = Number(gateNumber);
+      if (!Number.isInteger(normalizedGateNumber) || normalizedGateNumber < 1 || normalizedGateNumber > 11) {
+        return res.status(400).json({ error: "Gate Number must be between 1 and 11" });
+      }
+      if (!gateCode || typeof gateCode !== "string") {
+        return res.status(400).json({ error: "Gate Code is required for gatekeeper registration" });
+      }
+      const gateConfig = await GateConfig_default.findOne({ gateNumber: normalizedGateNumber });
+      if (!gateConfig) {
+        return res.status(400).json({ error: "Invalid gate number configuration" });
+      }
+      if (gateConfig.gateCode.trim().toLowerCase() !== gateCode.trim().toLowerCase()) {
+        return res.status(403).json({ error: "Invalid gate code for selected gate number" });
+      }
+      if (gateConfig.assigned) {
+        return res.status(409).json({ error: `Gate ${normalizedGateNumber} is already assigned` });
+      }
+      const existingGatekeeper = await User_default.findOne({ role: "gatekeeper", gateNumber: normalizedGateNumber });
+      if (existingGatekeeper) {
+        return res.status(409).json({ error: `Gatekeeper already registered for Gate ${normalizedGateNumber}` });
+      }
     }
     const existingUser = await User_default.findOne({ registerId: buildRegisterIdRegex(registerId.trim()) });
     if (existingUser) {
@@ -376,9 +439,13 @@ router.post("/register", async (req, res) => {
       name,
       phone,
       role,
+      gateNumber: role === "gatekeeper" ? normalizedGateNumber : void 0,
       roomNumber: role === "student" ? roomNumber : void 0,
-      hostelBlock
+      hostelBlock: role === "gatekeeper" ? `Gate ${normalizedGateNumber}` : hostelBlock
     });
+    if (role === "gatekeeper" && normalizedGateNumber) {
+      await GateConfig_default.updateOne({ gateNumber: normalizedGateNumber }, { $set: { assigned: true } });
+    }
     console.log("User created successfully:", user.registerId);
     if (role === "student" && user.roomNumber && user.hostelBlock) {
       await Room_default.findOneAndUpdate(
@@ -396,6 +463,7 @@ router.post("/register", async (req, res) => {
         name: user.name,
         phone: user.phone,
         role: user.role,
+        gateNumber: user.gateNumber,
         roomNumber: user.roomNumber,
         hostelBlock: user.hostelBlock,
         profileImage: user.profileImage
@@ -423,7 +491,7 @@ router.post("/login", async (req, res) => {
       console.log(`User not found: ${normalizedRegisterId}`);
       return res.status(400).json({ error: "Invalid Register Number / Staff ID" });
     }
-    if (role && user.role !== role) {
+    if (role && user.role.toLowerCase() !== String(role).toLowerCase()) {
       console.log(`Role mismatch for ${normalizedRegisterId}: expected ${role}, found ${user.role}`);
       return res.status(403).json({ error: "Role mismatch" });
     }
@@ -442,7 +510,7 @@ router.post("/login", async (req, res) => {
     const token = import_jsonwebtoken2.default.sign(
       {
         id: user._id,
-        role: user.role,
+        role: String(user.role).toLowerCase(),
         hostelBlock: user.hostelBlock
         // ✅ IMPORTANT
       },
@@ -458,6 +526,7 @@ router.post("/login", async (req, res) => {
         name: user.name,
         phone: user.phone,
         role: user.role,
+        gateNumber: user.gateNumber,
         roomNumber: user.roomNumber,
         hostelBlock: user.hostelBlock,
         profileImage: user.profileImage
@@ -615,7 +684,7 @@ function buildCaseInsensitiveRegex(value) {
 }
 router2.get("/", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const hostelBlock = req.query.hostelBlock || req.user.hostelBlock;
@@ -631,7 +700,7 @@ router2.get("/", authMiddleware, async (req, res) => {
 router2.get("/roommates/:roomNumber/:hostelBlock", authMiddleware, async (req, res) => {
   try {
     const { roomNumber, hostelBlock } = req.params;
-    if (req.user.hostelBlock?.trim().toLowerCase() !== hostelBlock?.trim().toLowerCase() && req.user.role !== "admin") {
+    if (req.user.hostelBlock?.trim().toLowerCase() !== hostelBlock?.trim().toLowerCase() && req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Unauthorized access to this block" });
     }
     const roommates = await User_default.find({
@@ -651,7 +720,7 @@ router2.get("/:id", authMiddleware, async (req, res) => {
       return res.status(404).json({ error: "User not found" });
     }
     const isSelf = req.user.id === user.id;
-    const isAdminOfBlock = req.user.role === "admin" && req.user.hostelBlock === user.hostelBlock;
+    const isAdminOfBlock = req.user.role?.toLowerCase() === "admin" && req.user.hostelBlock === user.hostelBlock;
     if (!isSelf && !isAdminOfBlock) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -666,7 +735,7 @@ router2.put("/:id", authMiddleware, async (req, res) => {
     const userToUpdate = await User_default.findById(req.params.id);
     if (!userToUpdate) return res.status(404).json({ error: "User not found" });
     const isSelf = req.user.id.toString() === userToUpdate._id.toString();
-    const isAdminOfBlock = req.user.role === "admin" && req.user.hostelBlock === userToUpdate.hostelBlock;
+    const isAdminOfBlock = req.user.role?.toLowerCase() === "admin" && req.user.hostelBlock === userToUpdate.hostelBlock;
     console.log(`Update Attempt for ${userToUpdate.name}: isSelf=${isSelf}, isAdmin=${isAdminOfBlock}`);
     if (!isSelf && !isAdminOfBlock) {
       console.log(`Unauthorized update by ${req.user.id} on ${userToUpdate._id}`);
@@ -676,7 +745,7 @@ router2.put("/:id", authMiddleware, async (req, res) => {
     if (name !== void 0) updateFields.name = name;
     if (phone !== void 0) updateFields.phone = phone;
     if (roomNumber !== void 0) updateFields.roomNumber = roomNumber;
-    if (hostelBlock !== void 0 && (req.user.role !== "admin" || hostelBlock === userToUpdate.hostelBlock)) {
+    if (hostelBlock !== void 0 && (req.user.role?.toLowerCase() !== "admin" || hostelBlock === userToUpdate.hostelBlock)) {
       updateFields.hostelBlock = hostelBlock;
     }
     if (profileImage !== void 0) {
@@ -714,7 +783,7 @@ router2.put("/:id", authMiddleware, async (req, res) => {
 });
 router2.delete("/:id", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const userToDelete = await User_default.findById(req.params.id);
@@ -734,9 +803,9 @@ var users_default = router2;
 var import_express3 = __toESM(require("express"));
 
 // server/models/Attendance.ts
-var import_mongoose4 = __toESM(require("mongoose"));
-var AttendanceSchema = new import_mongoose4.Schema({
-  userId: { type: import_mongoose4.Schema.Types.ObjectId, ref: "User", required: true },
+var import_mongoose5 = __toESM(require("mongoose"));
+var AttendanceSchema = new import_mongoose5.Schema({
+  userId: { type: import_mongoose5.Schema.Types.ObjectId, ref: "User", required: true },
   date: { type: Date, required: true },
   isPresent: { type: Boolean, default: true },
   photoUrl: { type: String },
@@ -762,30 +831,30 @@ AttendanceSchema.index({ userId: 1, date: 1 });
 AttendanceSchema.index({ userId: 1 });
 AttendanceSchema.index({ date: 1 });
 AttendanceSchema.index({ userId: 1, date: -1 });
-var Attendance_default = import_mongoose4.default.models.Attendance || import_mongoose4.default.model("Attendance", AttendanceSchema);
+var Attendance_default = import_mongoose5.default.models.Attendance || import_mongoose5.default.model("Attendance", AttendanceSchema);
 
 // server/routes/attendances.ts
 init_User();
 
 // server/models/HostelSettings.ts
-var import_mongoose5 = __toESM(require("mongoose"));
-var HostelSettingsSchema = new import_mongoose5.Schema({
+var import_mongoose6 = __toESM(require("mongoose"));
+var HostelSettingsSchema = new import_mongoose6.Schema({
   hostelBlock: { type: String, required: true, unique: true },
   leaveWindowFrom: { type: Date, default: null },
   leaveWindowTo: { type: Date, default: null },
   leaveWindowLabel: { type: String, default: "" },
-  updatedBy: { type: import_mongoose5.Schema.Types.ObjectId, ref: "User" }
+  updatedBy: { type: import_mongoose6.Schema.Types.ObjectId, ref: "User" }
 }, {
   timestamps: true,
   toJSON: { virtuals: true },
   toObject: { virtuals: true }
 });
-var HostelSettings_default = import_mongoose5.default.models.HostelSettings || import_mongoose5.default.model("HostelSettings", HostelSettingsSchema);
+var HostelSettings_default = import_mongoose6.default.models.HostelSettings || import_mongoose6.default.model("HostelSettings", HostelSettingsSchema);
 
 // server/models/LeaveRequest.ts
-var import_mongoose6 = __toESM(require("mongoose"));
-var LeaveRequestSchema = new import_mongoose6.Schema({
-  userId: { type: import_mongoose6.Schema.Types.ObjectId, ref: "User", required: true },
+var import_mongoose7 = __toESM(require("mongoose"));
+var LeaveRequestSchema = new import_mongoose7.Schema({
+  userId: { type: import_mongoose7.Schema.Types.ObjectId, ref: "User", required: true },
   hostelBlock: { type: String, required: true },
   // ✅ IMPORTANT
   fromDate: { type: Date, required: true },
@@ -805,7 +874,39 @@ LeaveRequestSchema.index({ userId: 1 });
 LeaveRequestSchema.index({ hostelBlock: 1 });
 LeaveRequestSchema.index({ status: 1 });
 LeaveRequestSchema.index({ createdAt: -1 });
-var LeaveRequest_default = import_mongoose6.default.models.LeaveRequest || import_mongoose6.default.model("LeaveRequest", LeaveRequestSchema);
+var LeaveRequest_default = import_mongoose7.default.models.LeaveRequest || import_mongoose7.default.model("LeaveRequest", LeaveRequestSchema);
+
+// server/models/StudentGateState.ts
+var import_mongoose8 = __toESM(require("mongoose"));
+var StudentGateStateSchema = new import_mongoose8.Schema(
+  {
+    userId: {
+      type: import_mongoose8.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      unique: true,
+      index: true
+    },
+    currentState: {
+      type: String,
+      enum: ["OUTSIDE_CAMPUS", "INSIDE_CAMPUS", "INSIDE_HOSTEL"],
+      default: "INSIDE_HOSTEL",
+      required: true
+    },
+    attendanceLocked: {
+      type: Boolean,
+      default: false,
+      required: true
+    },
+    lastExitTime: { type: Date },
+    lastCampusEntryTime: { type: Date },
+    lastHostelEntryTime: { type: Date }
+  },
+  {
+    timestamps: true
+  }
+);
+var StudentGateState_default = import_mongoose8.default.models.StudentGateState || import_mongoose8.default.model("StudentGateState", StudentGateStateSchema);
 
 // server/routes/attendances.ts
 var import_exceljs = __toESM(require("exceljs"));
@@ -883,7 +984,7 @@ router3.get("/", authMiddleware, async (req, res) => {
   try {
     const User = (await Promise.resolve().then(() => (init_User(), User_exports))).default;
     const admin = await User.findById(req.user.id);
-    if (!admin || admin.role !== "admin") {
+    if (!admin || admin.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const studentsInBlock = await (await Promise.resolve().then(() => (init_User(), User_exports))).default.find({ hostelBlock: admin.hostelBlock }).select("_id");
@@ -897,7 +998,7 @@ router3.get("/", authMiddleware, async (req, res) => {
 router3.get("/user/:userId", authMiddleware, async (req, res) => {
   try {
     if (req.params.userId !== req.user.id) {
-      if (req.user.role !== "admin") return res.status(403).json({ error: "Unauthorized" });
+      if (req.user.role?.toLowerCase() !== "admin") return res.status(403).json({ error: "Unauthorized" });
       const targetUser = await User_default.findById(req.params.userId);
       if (!targetUser || targetUser.hostelBlock !== req.user.hostelBlock) {
         return res.status(403).json({ error: "Unauthorized block access" });
@@ -913,7 +1014,7 @@ router3.get("/check/:userId/:date", authMiddleware, async (req, res) => {
   try {
     const { userId, date } = req.params;
     if (userId !== req.user.id) {
-      if (req.user.role !== "admin") return res.status(403).json({ error: "Unauthorized" });
+      if (req.user.role?.toLowerCase() !== "admin") return res.status(403).json({ error: "Unauthorized" });
       const targetUser = await User_default.findById(userId);
       if (!targetUser || targetUser.hostelBlock !== req.user.hostelBlock) {
         return res.status(403).json({ error: "Unauthorized block access" });
@@ -943,7 +1044,7 @@ router3.get("/check/:userId/:date", authMiddleware, async (req, res) => {
 router3.get("/date/:date", authMiddleware, async (req, res) => {
   try {
     const admin = await User_default.findById(req.user.id);
-    if (!admin || admin.role !== "admin") {
+    if (!admin || admin.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const { date } = req.params;
@@ -1008,7 +1109,7 @@ router3.get("/today", authMiddleware, async (req, res) => {
   try {
     const User = (await Promise.resolve().then(() => (init_User(), User_exports))).default;
     const admin = await User.findById(req.user.id);
-    if (!admin || admin.role !== "admin") {
+    if (!admin || admin.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const today = /* @__PURE__ */ new Date();
@@ -1027,12 +1128,12 @@ router3.get("/today", authMiddleware, async (req, res) => {
 router3.get("/stats/:userId", authMiddleware, async (req, res) => {
   try {
     const { userId } = req.params;
-    const mongoose14 = (await import("mongoose")).default;
+    const mongoose28 = (await import("mongoose")).default;
     const user = await User_default.findById(userId);
     if (!user) return res.status(404).json({ error: "User not found" });
     const [attendances, leaves, hostelSettings] = await Promise.all([
-      Attendance_default.find({ userId: new mongoose14.Types.ObjectId(userId) }).lean(),
-      LeaveRequest_default.find({ userId: new mongoose14.Types.ObjectId(userId), status: "approved" }).lean(),
+      Attendance_default.find({ userId: new mongoose28.Types.ObjectId(userId) }).lean(),
+      LeaveRequest_default.find({ userId: new mongoose28.Types.ObjectId(userId), status: "approved" }).lean(),
       HostelSettings_default.findOne({ hostelBlock: user.hostelBlock }).lean()
     ]);
     const allAttendances = await Attendance_default.find().lean();
@@ -1120,6 +1221,13 @@ router3.post("/", authMiddleware, async (req, res) => {
     if (!user) {
       console.log(`\u274C User not found for ID: ${userId}`);
       return res.status(404).json({ error: "User not found" });
+    }
+    const gateState = await StudentGateState_default.findOne({ userId });
+    if (gateState?.attendanceLocked) {
+      return res.status(423).json({
+        error: "Attendance is locked for this student due to gate return policy violation.",
+        code: "ATTENDANCE_LOCKED_BY_GATE_POLICY"
+      });
     }
     console.log(`\u{1F464} User fetched: ${user.name} (${user._id})`);
     console.log(`\u{1F464} Face Embedding Status: ${user.faceEmbedding ? "Present" : "Missing"}, Length: ${user.faceEmbedding?.length}`);
@@ -1238,7 +1346,7 @@ router3.put("/:id", authMiddleware, async (req, res) => {
   try {
     const User = (await Promise.resolve().then(() => (init_User(), User_exports))).default;
     const admin = await User.findById(req.user.id);
-    if (!admin || admin.role !== "admin") {
+    if (!admin || admin.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const attendance = await Attendance_default.findById(req.params.id).populate("userId", "hostelBlock");
@@ -1263,7 +1371,7 @@ router3.delete("/today/:userId", authMiddleware, async (req, res) => {
     const targetUser = await User_default.findById(userId);
     if (!targetUser) return res.status(404).json({ error: "User not found" });
     if (userId !== req.user.id) {
-      if (req.user.role !== "admin" || req.user.hostelBlock !== targetUser.hostelBlock) {
+      if (req.user.role?.toLowerCase() !== "admin" || req.user.hostelBlock !== targetUser.hostelBlock) {
         return res.status(403).json({ error: "Unauthorized to delete attendance" });
       }
     }
@@ -1325,7 +1433,7 @@ router3.get("/export-excel", authMiddleware, async (req, res) => {
   try {
     const User = (await Promise.resolve().then(() => (init_User(), User_exports))).default;
     const admin = await User.findById(req.user.id);
-    if (!admin || admin.role !== "admin") {
+    if (!admin || admin.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const workbook = new import_exceljs.default.Workbook();
@@ -1539,7 +1647,7 @@ init_User();
 var router4 = import_express4.default.Router();
 router4.post("/", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "student") {
+    if (req.user.role?.toLowerCase() !== "student") {
       return res.status(403).json({ message: "Students only" });
     }
     const { fromDate, toDate, reason, imageUrl, isEmergency } = req.body;
@@ -1573,7 +1681,7 @@ router4.get("/user", authMiddleware, async (req, res) => {
 router4.get("/user/:userId", authMiddleware, async (req, res) => {
   try {
     if (req.params.userId !== req.user.id) {
-      if (req.user.role !== "admin") {
+      if (req.user.role?.toLowerCase() !== "admin") {
         return res.status(403).json({ message: "Unauthorized" });
       }
       const targetUser = await User_default.findById(req.params.userId);
@@ -1592,7 +1700,7 @@ router4.get("/user/:userId", authMiddleware, async (req, res) => {
 router4.get("/", authMiddleware, async (req, res) => {
   try {
     const admin = await User_default.findById(req.user.id);
-    if (!admin || admin.role !== "admin") {
+    if (!admin || admin.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ message: "Admin only" });
     }
     const requests = await LeaveRequest_default.find({
@@ -1606,7 +1714,7 @@ router4.get("/", authMiddleware, async (req, res) => {
 router4.patch("/:id/status", authMiddleware, async (req, res) => {
   try {
     const admin = await User_default.findById(req.user.id);
-    if (!admin || admin.role !== "admin") {
+    if (!admin || admin.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ message: "Admin only" });
     }
     const { status, adminRemarks } = req.body;
@@ -1634,9 +1742,9 @@ var leaveRequests_default = router4;
 var import_express5 = __toESM(require("express"));
 
 // server/models/Complaint.ts
-var import_mongoose7 = __toESM(require("mongoose"));
-var ComplaintSchema = new import_mongoose7.Schema({
-  userId: { type: import_mongoose7.Schema.Types.ObjectId, ref: "User", required: true },
+var import_mongoose9 = __toESM(require("mongoose"));
+var ComplaintSchema = new import_mongoose9.Schema({
+  userId: { type: import_mongoose9.Schema.Types.ObjectId, ref: "User", required: true },
   hostelBlock: { type: String, required: true },
   category: { type: String, enum: ["water", "electricity", "cleaning", "food", "others"], required: true },
   description: { type: String, required: true },
@@ -1651,7 +1759,7 @@ ComplaintSchema.index({ userId: 1 });
 ComplaintSchema.index({ hostelBlock: 1 });
 ComplaintSchema.index({ status: 1 });
 ComplaintSchema.index({ createdAt: -1 });
-var Complaint_default = import_mongoose7.default.models.Complaint || import_mongoose7.default.model("Complaint", ComplaintSchema);
+var Complaint_default = import_mongoose9.default.models.Complaint || import_mongoose9.default.model("Complaint", ComplaintSchema);
 
 // server/routes/complaints.ts
 init_User();
@@ -1659,7 +1767,7 @@ var router5 = import_express5.default.Router();
 router5.get("/", authMiddleware, async (req, res) => {
   try {
     const admin = await User_default.findById(req.user.id);
-    if (!admin || admin.role !== "admin") {
+    if (!admin || admin.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const complaints = await Complaint_default.find({
@@ -1674,7 +1782,7 @@ router5.get("/", authMiddleware, async (req, res) => {
 router5.get("/user/:userId", authMiddleware, async (req, res) => {
   try {
     if (req.params.userId !== req.user.id) {
-      if (req.user.role !== "admin") {
+      if (req.user.role?.toLowerCase() !== "admin") {
         return res.status(403).json({ error: "Unauthorized" });
       }
       const targetUser = await User_default.findById(req.params.userId);
@@ -1719,7 +1827,7 @@ router5.patch("/:id/status", authMiddleware, async (req, res) => {
   try {
     const { status, adminRemarks } = req.body;
     const admin = await User_default.findById(req.user.id);
-    if (!admin || admin.role !== "admin") {
+    if (!admin || admin.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const complaint = await Complaint_default.findOne({
@@ -1744,8 +1852,8 @@ var complaints_default = router5;
 var import_express6 = __toESM(require("express"));
 
 // server/models/MessMenu.ts
-var import_mongoose8 = __toESM(require("mongoose"));
-var MessMenuSchema = new import_mongoose8.Schema({
+var import_mongoose10 = __toESM(require("mongoose"));
+var MessMenuSchema = new import_mongoose10.Schema({
   date: { type: Date, required: false },
   // Made optional for default menus
   mealType: { type: String, enum: ["breakfast", "lunch", "dinner"], required: true },
@@ -1762,7 +1870,7 @@ var MessMenuSchema = new import_mongoose8.Schema({
   specialNote: { type: String },
   createdAt: { type: Date, default: Date.now }
 });
-var MessMenu_default = import_mongoose8.default.models.MessMenu || import_mongoose8.default.model("MessMenu", MessMenuSchema);
+var MessMenu_default = import_mongoose10.default.models.MessMenu || import_mongoose10.default.model("MessMenu", MessMenuSchema);
 
 // server/routes/messMenus.ts
 var router6 = import_express6.default.Router();
@@ -1812,7 +1920,7 @@ router6.get("/:date", authMiddleware, async (req, res) => {
 });
 router6.post("/", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const { hostelBlock } = req.user;
@@ -1830,7 +1938,7 @@ router6.post("/", authMiddleware, async (req, res) => {
 });
 router6.put("/:id", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const menu = await MessMenu_default.findOneAndUpdate(
@@ -1848,7 +1956,7 @@ router6.put("/:id", authMiddleware, async (req, res) => {
 });
 router6.delete("/:id", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const menu = await MessMenu_default.findOneAndDelete({
@@ -1869,8 +1977,8 @@ var messMenus_default = router6;
 var import_express7 = __toESM(require("express"));
 
 // server/models/MenuSuggestion.ts
-var import_mongoose9 = __toESM(require("mongoose"));
-var MenuSuggestionSchema = new import_mongoose9.Schema({
+var import_mongoose11 = __toESM(require("mongoose"));
+var MenuSuggestionSchema = new import_mongoose11.Schema({
   hostelBlock: { type: String, required: true },
   dishName: { type: String, required: true },
   normalizedName: { type: String, required: true },
@@ -1882,12 +1990,12 @@ var MenuSuggestionSchema = new import_mongoose9.Schema({
   allergens: [{ type: String }],
   // Track all users who suggested this same dish
   suggestedBy: [{
-    userId: { type: import_mongoose9.Schema.Types.ObjectId, ref: "User" },
+    userId: { type: import_mongoose11.Schema.Types.ObjectId, ref: "User" },
     name: String,
     roomNumber: { type: String }
   }],
   // Track all votes
-  votes: [{ type: import_mongoose9.Schema.Types.ObjectId, ref: "User" }],
+  votes: [{ type: import_mongoose11.Schema.Types.ObjectId, ref: "User" }],
   voteCount: { type: Number, default: 0 },
   status: { type: String, enum: ["pending", "approved", "rejected", "scheduled"], default: "pending" },
   adminRemarks: { type: String },
@@ -1902,14 +2010,14 @@ var MenuSuggestionSchema = new import_mongoose9.Schema({
 MenuSuggestionSchema.index({ hostelBlock: 1, normalizedName: 1, weekNumber: 1, year: 1, dayOfWeek: 1 });
 MenuSuggestionSchema.index({ hostelBlock: 1, voteCount: -1 });
 MenuSuggestionSchema.index({ createdAt: 1 }, { expireAfterSeconds: 1209600 });
-var MenuSuggestion_default = import_mongoose9.default.models.MenuSuggestion || import_mongoose9.default.model("MenuSuggestion", MenuSuggestionSchema);
+var MenuSuggestion_default = import_mongoose11.default.models.MenuSuggestion || import_mongoose11.default.model("MenuSuggestion", MenuSuggestionSchema);
 
 // server/routes/menuSuggestions.ts
 init_User();
 
 // server/models/Announcement.ts
-var import_mongoose10 = __toESM(require("mongoose"));
-var AnnouncementSchema = new import_mongoose10.Schema({
+var import_mongoose12 = __toESM(require("mongoose"));
+var AnnouncementSchema = new import_mongoose12.Schema({
   title: { type: String, required: true },
   content: { type: String, required: true },
   isEmergency: { type: Boolean, default: false },
@@ -1920,7 +2028,7 @@ var AnnouncementSchema = new import_mongoose10.Schema({
   // If null/undefined, it's for everyone
   createdAt: { type: Date, default: Date.now }
 });
-var Announcement_default = import_mongoose10.default.models.Announcement || import_mongoose10.default.model("Announcement", AnnouncementSchema);
+var Announcement_default = import_mongoose12.default.models.Announcement || import_mongoose12.default.model("Announcement", AnnouncementSchema);
 
 // server/routes/menuSuggestions.ts
 var import_exceljs2 = __toESM(require("exceljs"));
@@ -1936,7 +2044,7 @@ router7.use(authMiddleware);
 router7.get("/", async (req, res) => {
   try {
     const { week, forDate, mealType, hostelBlock: requestedBlock } = req.query;
-    const uBlock = req.user?.role === "admin" && requestedBlock ? requestedBlock : req.user?.hostelBlock;
+    const uBlock = req.user?.role?.toLowerCase() === "admin" && requestedBlock ? requestedBlock : req.user?.hostelBlock;
     const query = {};
     if (uBlock) query.hostelBlock = uBlock;
     if (forDate) {
@@ -2095,7 +2203,7 @@ router7.patch("/:id/status", async (req, res) => {
   try {
     const uBlock = req.user.hostelBlock;
     const { status, adminRemarks, scheduledDate } = req.body;
-    if (req.user.role !== "admin") return res.status(403).json({ error: "Admin only" });
+    if (req.user.role?.toLowerCase() !== "admin") return res.status(403).json({ error: "Admin only" });
     const suggestion = await MenuSuggestion_default.findOne({ _id: req.params.id, hostelBlock: uBlock });
     if (!suggestion) return res.status(404).json({ error: "Suggestion not found or unauthorized" });
     suggestion.status = status;
@@ -2138,7 +2246,7 @@ router7.patch("/:id/status", async (req, res) => {
 });
 router7.get("/export/kitchen", async (req, res) => {
   try {
-    if (req.user.role !== "admin") return res.status(403).json({ error: "Admin only" });
+    if (req.user.role?.toLowerCase() !== "admin") return res.status(403).json({ error: "Admin only" });
     const uBlock = req.user.hostelBlock;
     const { week, year } = getWeekNumber(/* @__PURE__ */ new Date());
     const suggestions = await MenuSuggestion_default.find({
@@ -2204,7 +2312,7 @@ router7.get("/export/kitchen", async (req, res) => {
 });
 router7.get("/export/excel", async (req, res) => {
   try {
-    if (req.user.role !== "admin") return res.status(403).json({ error: "Admin only" });
+    if (req.user.role?.toLowerCase() !== "admin") return res.status(403).json({ error: "Admin only" });
     const uBlock = req.user.hostelBlock;
     const { week, year } = getWeekNumber(/* @__PURE__ */ new Date());
     const suggestions = await MenuSuggestion_default.find({
@@ -2285,7 +2393,7 @@ router8.get("/", authMiddleware, async (req, res) => {
 });
 router8.post("/", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const { title, content, isEmergency, isHoliday, isGlobal } = req.body;
@@ -2305,7 +2413,7 @@ router8.post("/", authMiddleware, async (req, res) => {
 });
 router8.put("/:id", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const announcement = await Announcement_default.findOne({ _id: req.params.id });
@@ -2321,7 +2429,7 @@ router8.put("/:id", authMiddleware, async (req, res) => {
 });
 router8.delete("/:id", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const announcement = await Announcement_default.findOne({ _id: req.params.id });
@@ -2411,7 +2519,7 @@ router9.get("/block/:block", authMiddleware, async (req, res) => {
 router9.get("/:roomNumber/:hostelBlock", authMiddleware, async (req, res) => {
   try {
     const { roomNumber, hostelBlock } = req.params;
-    if (req.user.hostelBlock?.trim().toLowerCase() !== hostelBlock?.trim().toLowerCase() && req.user.role !== "admin") {
+    if (req.user.hostelBlock?.trim().toLowerCase() !== hostelBlock?.trim().toLowerCase() && req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Unauthorized access to this block" });
     }
     let room = await Room_default.findOne({ roomNumber, hostelBlock }).lean();
@@ -2429,7 +2537,7 @@ router9.get("/:roomNumber/:hostelBlock", authMiddleware, async (req, res) => {
 });
 router9.post("/", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const { roomNumber, capacity, block, hostelBlock: bodyHostelBlock } = req.body;
@@ -2459,7 +2567,7 @@ router9.post("/", authMiddleware, async (req, res) => {
 });
 router9.put("/:id", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const room = await Room_default.findOneAndUpdate(
@@ -2480,7 +2588,7 @@ router9.put("/:id", authMiddleware, async (req, res) => {
 });
 router9.delete("/:id", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const room = await Room_default.findOneAndDelete({
@@ -2528,7 +2636,7 @@ router9.get("/suggest/:hostelBlock", authMiddleware, async (req, res) => {
 });
 router9.post("/swap", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const { studentAId, studentBId } = req.body;
@@ -2563,9 +2671,9 @@ var import_express10 = __toESM(require("express"));
 init_User();
 
 // server/models/RoomChangeRequest.ts
-var import_mongoose11 = __toESM(require("mongoose"));
-var RoomChangeRequestSchema = new import_mongoose11.Schema({
-  userId: { type: import_mongoose11.Schema.Types.ObjectId, ref: "User", required: true },
+var import_mongoose13 = __toESM(require("mongoose"));
+var RoomChangeRequestSchema = new import_mongoose13.Schema({
+  userId: { type: import_mongoose13.Schema.Types.ObjectId, ref: "User", required: true },
   currentRoom: { type: String, required: true },
   requestedRoom: { type: String },
   reason: { type: String, required: true },
@@ -2575,13 +2683,13 @@ var RoomChangeRequestSchema = new import_mongoose11.Schema({
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now }
 });
-var RoomChangeRequest_default = import_mongoose11.default.models.RoomChangeRequest || import_mongoose11.default.model("RoomChangeRequest", RoomChangeRequestSchema);
+var RoomChangeRequest_default = import_mongoose13.default.models.RoomChangeRequest || import_mongoose13.default.model("RoomChangeRequest", RoomChangeRequestSchema);
 
 // server/routes/stats.ts
 var router10 = import_express10.default.Router();
 router10.get("/admin", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ message: "Admins only" });
     }
     res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
@@ -2661,7 +2769,7 @@ var router11 = import_express11.default.Router();
 router11.get("/user/:userId", authMiddleware, async (req, res) => {
   try {
     if (req.user.id !== req.params.userId) {
-      if (req.user.role !== "admin") {
+      if (req.user.role?.toLowerCase() !== "admin") {
         return res.status(403).json({ error: "Unauthorized" });
       }
       const targetUser = await User_default.findById(req.params.userId);
@@ -2714,7 +2822,7 @@ router11.post("/", authMiddleware, async (req, res) => {
 });
 router11.get("/hostel/:hostelBlock", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     if (req.user.hostelBlock !== req.params.hostelBlock) {
@@ -2728,7 +2836,7 @@ router11.get("/hostel/:hostelBlock", authMiddleware, async (req, res) => {
 });
 router11.put("/:id", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const { status, adminRemarks } = req.body;
@@ -2808,7 +2916,7 @@ router12.get("/:hostelBlock", authMiddleware, async (req, res) => {
 });
 router12.put("/:hostelBlock", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     if (req.user.hostelBlock !== req.params.hostelBlock) {
@@ -2837,10 +2945,10 @@ var hostelSettings_default = router12;
 var import_express13 = __toESM(require("express"));
 
 // server/models/MealRating.ts
-var import_mongoose12 = __toESM(require("mongoose"));
-var MealRatingSchema = new import_mongoose12.Schema({
-  menuItemId: { type: import_mongoose12.Schema.Types.ObjectId, ref: "MessMenu", required: true },
-  userId: { type: import_mongoose12.Schema.Types.ObjectId, ref: "User", required: true },
+var import_mongoose14 = __toESM(require("mongoose"));
+var MealRatingSchema = new import_mongoose14.Schema({
+  menuItemId: { type: import_mongoose14.Schema.Types.ObjectId, ref: "MessMenu", required: true },
+  userId: { type: import_mongoose14.Schema.Types.ObjectId, ref: "User", required: true },
   hostelBlock: { type: String, required: true },
   rating: { type: Number, required: true, min: 1, max: 5 },
   feedback: { type: String },
@@ -2852,10 +2960,10 @@ var MealRatingSchema = new import_mongoose12.Schema({
 });
 MealRatingSchema.index({ userId: 1, menuItemId: 1 }, { unique: true });
 MealRatingSchema.index({ hostelBlock: 1, date: 1 });
-var MealRating_default = import_mongoose12.default.models.MealRating || import_mongoose12.default.model("MealRating", MealRatingSchema);
+var MealRating_default = import_mongoose14.default.models.MealRating || import_mongoose14.default.model("MealRating", MealRatingSchema);
 
 // server/routes/mealRatings.ts
-var import_mongoose13 = __toESM(require("mongoose"));
+var import_mongoose15 = __toESM(require("mongoose"));
 var router13 = import_express13.default.Router();
 router13.post("/", authMiddleware, async (req, res) => {
   try {
@@ -2892,7 +3000,7 @@ router13.get("/item/:menuItemId", authMiddleware, async (req, res) => {
     const { menuItemId } = req.params;
     const ratings = await MealRating_default.find({ menuItemId }).populate("userId", "name");
     const stats = await MealRating_default.aggregate([
-      { $match: { menuItemId: new import_mongoose13.default.Types.ObjectId(menuItemId) } },
+      { $match: { menuItemId: new import_mongoose15.default.Types.ObjectId(menuItemId) } },
       {
         $group: {
           _id: "$menuItemId",
@@ -2911,7 +3019,7 @@ router13.get("/item/:menuItemId", authMiddleware, async (req, res) => {
 });
 router13.get("/admin/stats", authMiddleware, async (req, res) => {
   try {
-    if (req.user.role !== "admin") {
+    if (req.user.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Admin only" });
     }
     const { hostelBlock } = req.user;
@@ -2960,46 +3068,58 @@ var mealRatings_default = router13;
 // server/routes/foodPoll.ts
 var import_express14 = __toESM(require("express"));
 var import_exceljs3 = __toESM(require("exceljs"));
+
+// server/models/FoodPoll.ts
+var import_mongoose16 = __toESM(require("mongoose"));
+var FoodOptionSchema = new import_mongoose16.Schema(
+  {
+    name: { type: String, required: true, trim: true },
+    votes: [{ type: import_mongoose16.Schema.Types.ObjectId, ref: "User" }]
+  },
+  { _id: true }
+);
+var FoodPollSchema = new import_mongoose16.Schema(
+  {
+    hostelBlock: { type: String, required: true, index: true },
+    title: { type: String, required: true, trim: true },
+    description: { type: String, default: "" },
+    foods: {
+      type: [FoodOptionSchema],
+      required: true,
+      validate: {
+        validator: (value) => Array.isArray(value) && value.length > 0,
+        message: "At least one food item is required"
+      }
+    },
+    createdBy: { type: import_mongoose16.Schema.Types.ObjectId, ref: "User", required: true },
+    isActive: { type: Boolean, default: true, index: true }
+  },
+  {
+    timestamps: true
+  }
+);
+FoodPollSchema.index({ hostelBlock: 1, createdAt: -1 });
+var FoodPoll_default = import_mongoose16.default.models.FoodPoll || import_mongoose16.default.model("FoodPoll", FoodPollSchema);
+
+// server/routes/foodPoll.ts
 var router14 = import_express14.default.Router();
-var polls = /* @__PURE__ */ new Map();
-var generateId = () => Math.random().toString(36).substr(2, 9);
-var initializeSamplePolls = () => {
-};
-initializeSamplePolls();
+var formatPollForClient = (poll, userId) => ({
+  ...poll || {},
+  foods: (poll?.foods || []).map((f) => ({
+    ...f,
+    voteCount: Array.isArray(f.votes) ? f.votes.length : 0,
+    hasVoted: Array.isArray(f.votes) ? f.votes.some((v) => v.toString() === userId) : false,
+    votes: []
+  }))
+});
 router14.get("/", authMiddleware, async (req, res) => {
   try {
     const hostelBlock = req.user?.hostelBlock;
     if (!hostelBlock) {
       return res.status(400).json({ error: "User not assigned to a hostel block" });
     }
-    const samplePollId = `sample-poll-${hostelBlock}`;
-    if (!polls.has(samplePollId)) {
-      const samplePoll = {
-        _id: samplePollId,
-        hostelBlock,
-        title: "Vote",
-        description: "6 options \u2022 1 votes",
-        foods: [
-          { _id: generateId(), name: "Dosa", votes: [] },
-          { _id: generateId(), name: "Idli", votes: [] },
-          { _id: generateId(), name: "Vada", votes: [] }
-        ],
-        createdBy: "admin",
-        createdAt: /* @__PURE__ */ new Date(),
-        updatedAt: /* @__PURE__ */ new Date(),
-        isActive: true
-      };
-      polls.set(samplePollId, samplePoll);
-    }
-    const blockPolls = Array.from(polls.values()).filter((p) => p.hostelBlock === hostelBlock).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()).map((p) => ({
-      ...p,
-      foods: p.foods.map((f) => ({
-        ...f,
-        voteCount: f.votes.length,
-        hasVoted: f.votes.includes(req.user.id)
-      }))
-    }));
-    res.json(blockPolls);
+    const blockPolls = await FoodPoll_default.find({ hostelBlock }).sort({ createdAt: -1 }).lean();
+    res.json(blockPolls.map((poll) => formatPollForClient(poll, req.user.id)));
   } catch (error) {
     console.error("Error fetching polls:", error);
     res.status(500).json({ error: "Server error" });
@@ -3007,24 +3127,14 @@ router14.get("/", authMiddleware, async (req, res) => {
 });
 router14.get("/:pollId", authMiddleware, async (req, res) => {
   try {
-    const poll = polls.get(req.params.pollId);
+    const poll = await FoodPoll_default.findById(req.params.pollId).lean();
     if (!poll) {
       return res.status(404).json({ error: "Poll not found" });
     }
     if (poll.hostelBlock !== req.user?.hostelBlock) {
       return res.status(403).json({ error: "Unauthorized" });
     }
-    const enhancedPoll = {
-      ...poll,
-      foods: poll.foods.map((f) => ({
-        ...f,
-        voteCount: f.votes.length,
-        hasVoted: f.votes.includes(req.user.id),
-        votes: []
-        // Don't expose vote user IDs to client
-      }))
-    };
-    res.json(enhancedPoll);
+    res.json(formatPollForClient(poll, req.user.id));
   } catch (error) {
     console.error("Error fetching poll:", error);
     res.status(500).json({ error: "Server error" });
@@ -3032,7 +3142,7 @@ router14.get("/:pollId", authMiddleware, async (req, res) => {
 });
 router14.post("/", authMiddleware, async (req, res) => {
   try {
-    if (req.user?.role !== "admin") {
+    if (req.user?.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Only admins can create polls" });
     }
     const { title, description, foods } = req.body;
@@ -3040,45 +3150,39 @@ router14.post("/", authMiddleware, async (req, res) => {
     if (!title || !foods || !Array.isArray(foods) || foods.length === 0) {
       return res.status(400).json({ error: "Title and at least one food item required" });
     }
-    const pollId = generateId();
-    const newPoll = {
-      _id: pollId,
+    if (!hostelBlock) {
+      return res.status(400).json({ error: "User not assigned to a hostel block" });
+    }
+    const sanitizedFoods = foods.map((name) => typeof name === "string" ? name.trim() : "").filter((name) => name.length > 0);
+    if (sanitizedFoods.length === 0) {
+      return res.status(400).json({ error: "At least one valid food item required" });
+    }
+    const newPoll = await FoodPoll_default.create({
       hostelBlock,
       title,
       description: description || "",
-      foods: foods.map((name) => ({
-        _id: generateId(),
+      foods: sanitizedFoods.map((name) => ({
         name: name.trim(),
         votes: []
       })),
       createdBy: req.user.id,
-      createdAt: /* @__PURE__ */ new Date(),
-      updatedAt: /* @__PURE__ */ new Date(),
       isActive: true
-    };
-    polls.set(pollId, newPoll);
+    });
     try {
       const announcement = new Announcement_default({
         title: `\u{1F4CA} New Food Poll: ${title}`,
-        content: `Vote for your favorite dishes! ${foods.length} options available.`,
+        content: `Vote for your favorite dishes! ${sanitizedFoods.length} options available.`,
         isEmergency: false,
         isHoliday: false,
-        pollId,
+        pollId: newPoll._id.toString(),
         hostelBlock
       });
       await announcement.save();
     } catch (announcementError) {
       console.error("Failed to create poll announcement:", announcementError);
     }
-    res.json({
-      ...newPoll,
-      foods: newPoll.foods.map((f) => ({
-        ...f,
-        voteCount: 0,
-        hasVoted: false,
-        votes: []
-      }))
-    });
+    const createdPoll = await FoodPoll_default.findById(newPoll._id).lean();
+    res.json(formatPollForClient(createdPoll, req.user.id));
   } catch (error) {
     console.error("Error creating poll:", error);
     res.status(500).json({ error: "Server error" });
@@ -3089,44 +3193,36 @@ router14.post("/:pollId/vote", authMiddleware, async (req, res) => {
     const { foodId } = req.body;
     const pollId = req.params.pollId;
     const userId = req.user.id;
-    console.log(`Vote attempt - PollID: ${pollId}, FoodID: ${foodId}, UserID: ${userId}`);
-    console.log(`Available polls in memory: ${Array.from(polls.keys()).join(", ")}`);
     if (!foodId) {
       return res.status(400).json({ error: "Food ID required" });
     }
-    const poll = polls.get(pollId);
+    const poll = await FoodPoll_default.findById(pollId);
     if (!poll) {
-      console.log(`Poll ${pollId} not found`);
       return res.status(404).json({ error: "Poll not found" });
     }
     if (poll.hostelBlock !== req.user?.hostelBlock) {
       return res.status(403).json({ error: "Unauthorized" });
     }
-    const foodItem = poll.foods.find((f) => f._id === foodId);
+    if (!poll.isActive) {
+      return res.status(400).json({ error: "Poll is closed" });
+    }
+    const foodItem = poll.foods.find((f) => f._id.toString() === foodId);
     if (!foodItem) {
       return res.status(404).json({ error: "Food item not found" });
     }
-    const alreadyVoted = foodItem.votes.includes(userId);
+    const alreadyVoted = foodItem.votes.some((id) => id.toString() === userId);
     if (alreadyVoted) {
-      foodItem.votes = foodItem.votes.filter((id) => id !== userId);
+      foodItem.votes = foodItem.votes.filter((id) => id.toString() !== userId);
     } else {
       poll.foods.forEach((f) => {
-        f.votes = f.votes.filter((id) => id !== userId);
+        f.votes = f.votes.filter((id) => id.toString() !== userId);
       });
       foodItem.votes.push(userId);
     }
-    poll.updatedAt = /* @__PURE__ */ new Date();
-    polls.set(pollId, poll);
-    const enhancedPoll = {
-      ...poll,
-      foods: poll.foods.map((f) => ({
-        ...f,
-        voteCount: f.votes.length,
-        hasVoted: f.votes.includes(userId),
-        votes: []
-      }))
-    };
-    res.json(enhancedPoll);
+    poll.markModified("foods");
+    await poll.save();
+    const refreshedPoll = await FoodPoll_default.findById(pollId).lean();
+    res.json(formatPollForClient(refreshedPoll, userId));
   } catch (error) {
     console.error("Error voting:", error);
     res.status(500).json({ error: "Server error" });
@@ -3135,14 +3231,16 @@ router14.post("/:pollId/vote", authMiddleware, async (req, res) => {
 router14.get("/:pollId/export", authMiddleware, async (req, res) => {
   try {
     const pollId = req.params.pollId;
-    const poll = polls.get(pollId);
+    const poll = await FoodPoll_default.findById(pollId).lean();
     if (!poll) {
       return res.status(404).json({ error: "Poll not found" });
     }
     if (poll.hostelBlock !== req.user?.hostelBlock) {
       return res.status(403).json({ error: "Unauthorized" });
     }
-    const sortedFoods = [...poll.foods].sort((a, b) => b.votes.length - a.votes.length);
+    const sortedFoods = [...poll.foods].sort(
+      (a, b) => b.votes.length - a.votes.length
+    );
     const totalVotes = sortedFoods.reduce((sum, f) => sum + f.votes.length, 0);
     const workbook = new import_exceljs3.default.Workbook();
     const worksheet = workbook.addWorksheet("Food Poll Results");
@@ -3185,54 +3283,2472 @@ router14.get("/:pollId/export", authMiddleware, async (req, res) => {
 });
 router14.delete("/:pollId", authMiddleware, async (req, res) => {
   try {
-    console.log(`\u{1F534} DELETE request received for pollId: ${req.params.pollId}`);
-    console.log(`\u{1F534} User role: ${req.user?.role}, hostelBlock: ${req.user?.hostelBlock}`);
-    if (req.user?.role !== "admin") {
-      console.log(`\u{1F534} User is not admin, rejecting`);
+    if (req.user?.role?.toLowerCase() !== "admin") {
       return res.status(403).json({ error: "Only admins can close polls" });
     }
     const pollId = req.params.pollId;
-    console.log(`\u{1F534} Attempting to close poll: ${pollId}`);
-    console.log(`\u{1F534} Available polls in map: ${Array.from(polls.keys()).join(", ")}`);
-    const poll = polls.get(pollId);
+    const poll = await FoodPoll_default.findById(pollId);
     if (!poll) {
-      console.log(`\u{1F534} Poll ${pollId} not found in map`);
       return res.status(404).json({ error: "Poll not found" });
     }
-    console.log(`\u{1F534} Poll found. Current hostelBlock: ${poll.hostelBlock}, User hostelBlock: ${req.user?.hostelBlock}`);
     if (poll.hostelBlock !== req.user?.hostelBlock) {
-      console.log(`\u{1F534} Hostel block mismatch`);
       return res.status(403).json({ error: "Unauthorized" });
     }
     poll.isActive = false;
-    poll.updatedAt = /* @__PURE__ */ new Date();
-    polls.set(pollId, poll);
-    console.log(`\u{1F534} Poll ${pollId} closed successfully. isActive is now: ${poll.isActive}`);
+    await poll.save();
     try {
       await Announcement_default.deleteOne({ pollId });
-      console.log(`\u{1F534} Associated announcement deleted for poll: ${pollId}`);
     } catch (err) {
-      console.error(`\u{1F534} Error deleting announcement for poll ${pollId}:`, err);
+      console.error(`Error deleting announcement for poll ${pollId}:`, err);
     }
-    res.json({
-      ...poll,
-      foods: poll.foods.map((f) => ({
-        ...f,
-        voteCount: f.votes.length,
-        hasVoted: f.votes.includes(req.user.id),
-        votes: []
-      }))
-    });
+    const closedPoll = await FoodPoll_default.findById(pollId).lean();
+    res.json(formatPollForClient(closedPoll, req.user.id));
   } catch (error) {
-    console.error("\u{1F534} Error closing poll:", error);
+    console.error("Error closing poll:", error);
     res.status(500).json({ error: "Server error" });
   }
 });
 var foodPoll_default = router14;
 
+// server/routes/gate.ts
+var import_express15 = __toESM(require("express"));
+var import_express_rate_limit = __toESM(require("express-rate-limit"));
+var import_zod = require("zod");
+var import_mongoose23 = __toESM(require("mongoose"));
+var import_pdfkit = __toESM(require("pdfkit"));
+var import_qrcode = __toESM(require("qrcode"));
+
+// server/middleware/roleGuard.ts
+function requireRoles(roles, options = { allowAdminOverride: true }) {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    const currentRole = req.user.role.toLowerCase();
+    if (options.allowAdminOverride !== false && currentRole === "admin") {
+      return next();
+    }
+    const authorizedRoles = roles.map((r) => r.toLowerCase());
+    if (!authorizedRoles.includes(currentRole)) {
+      return res.status(403).json({ error: "Forbidden: insufficient role permission" });
+    }
+    return next();
+  };
+}
+
+// server/models/GatePass.ts
+var import_mongoose17 = __toESM(require("mongoose"));
+function generateGatePassId() {
+  const random = Math.random().toString(36).slice(2, 8).toUpperCase();
+  return `GP-${Date.now()}-${random}`;
+}
+var GatePassSchema = new import_mongoose17.Schema(
+  {
+    gatePassId: {
+      type: String,
+      unique: true,
+      default: generateGatePassId,
+      index: true
+    },
+    userId: {
+      type: import_mongoose17.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      index: true
+    },
+    category: {
+      type: String,
+      enum: ["HOME", "PERSONAL", "MEDICAL", "ACADEMIC", "OTHER"],
+      default: "OTHER",
+      required: true
+    },
+    reason: { type: String, required: true, trim: true },
+    destination: { type: String, required: true, trim: true },
+    emergencyContact: {
+      type: String,
+      trim: true,
+      required() {
+        return this.category === "HOME";
+      }
+    },
+    requestedExitTime: { type: Date },
+    expectedReturnTime: { type: Date, required: true },
+    approvedReturnTime: { type: Date },
+    status: {
+      type: String,
+      enum: ["PENDING", "APPROVED", "REJECTED", "COMPLETED", "LATE"],
+      default: "PENDING",
+      index: true,
+      required: true
+    },
+    approvedBy: { type: import_mongoose17.Schema.Types.ObjectId, ref: "User" },
+    approvalTimestamp: { type: Date },
+    rejectionReason: { type: String, trim: true },
+    exitMarkedAt: { type: Date },
+    enteredCampusAt: { type: Date },
+    enteredHostelAt: { type: Date },
+    actualReturnTime: { type: Date },
+    finalStatus: {
+      type: String,
+      enum: ["COMPLETED", "LATE"]
+    }
+  },
+  {
+    timestamps: true
+  }
+);
+GatePassSchema.index(
+  { userId: 1, status: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      status: { $in: ["PENDING", "APPROVED"] }
+    }
+  }
+);
+var GatePass_default = import_mongoose17.default.models.GatePass || import_mongoose17.default.model("GatePass", GatePassSchema);
+
+// server/models/GateLog.ts
+var import_mongoose18 = __toESM(require("mongoose"));
+var GateLogSchema = new import_mongoose18.Schema(
+  {
+    userId: {
+      type: import_mongoose18.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      index: true
+    },
+    gatePassId: {
+      type: String,
+      required: true,
+      index: true
+    },
+    type: {
+      type: String,
+      enum: ["EXIT", "CAMPUS_ENTRY", "HOSTEL_ENTRY", "SYSTEM_ACTION"],
+      required: true,
+      index: true
+    },
+    timestamp: {
+      type: Date,
+      default: Date.now,
+      required: true,
+      index: true
+    },
+    markedBy: {
+      type: import_mongoose18.Schema.Types.ObjectId,
+      ref: "User"
+    },
+    metadata: {
+      type: import_mongoose18.Schema.Types.Mixed,
+      default: {}
+    }
+  },
+  {
+    timestamps: true
+  }
+);
+var GateLog_default = import_mongoose18.default.models.GateLog || import_mongoose18.default.model("GateLog", GateLogSchema);
+
+// server/routes/gate.ts
+init_User();
+
+// server/models/Notification.ts
+var import_mongoose19 = __toESM(require("mongoose"));
+var NotificationSchema = new import_mongoose19.Schema(
+  {
+    recipientId: {
+      type: import_mongoose19.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      index: true
+    },
+    studentId: {
+      type: import_mongoose19.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      index: true
+    },
+    gatePassId: {
+      type: String,
+      required: true,
+      index: true
+    },
+    type: {
+      type: String,
+      enum: [
+        "LATE_RETURN",
+        "CURFEW_VIOLATION",
+        "GATE_ALERT",
+        "SYSTEM",
+        "PASS_APPROVED",
+        "PASS_REJECTED",
+        "EXTENSION_APPROVED",
+        "EXTENSION_REJECTED"
+      ],
+      required: true,
+      index: true
+    },
+    title: {
+      type: String,
+      required: true,
+      trim: true
+    },
+    message: {
+      type: String,
+      required: true,
+      trim: true
+    },
+    details: {
+      studentName: String,
+      registerId: String,
+      hostelBlock: String,
+      roomNumber: String,
+      exitTime: Date,
+      entryTime: Date,
+      expectedReturnTime: Date,
+      lateDurationMinutes: Number,
+      destination: String,
+      rejectionReason: String,
+      approvedReturnTime: Date,
+      extensionRequestedReturnTime: Date
+    },
+    read: {
+      type: Boolean,
+      default: false,
+      index: true
+    }
+  },
+  {
+    timestamps: true
+  }
+);
+NotificationSchema.index(
+  { gatePassId: 1, type: 1, recipientId: 1 },
+  { unique: true }
+);
+NotificationSchema.index({ recipientId: 1, read: 1, createdAt: -1 });
+var Notification_default = import_mongoose19.default.models.Notification || import_mongoose19.default.model("Notification", NotificationSchema);
+
+// server/models/CurfewConfig.ts
+var import_mongoose20 = __toESM(require("mongoose"));
+var CurfewConfigSchema = new import_mongoose20.Schema(
+  {
+    key: {
+      type: String,
+      required: true,
+      unique: true,
+      default: "default",
+      index: true
+    },
+    curfewHour: {
+      type: Number,
+      min: 0,
+      max: 23,
+      required: true,
+      default: 19
+    },
+    curfewMinute: {
+      type: Number,
+      min: 0,
+      max: 59,
+      required: true,
+      default: 30
+    },
+    checkIntervalMs: {
+      type: Number,
+      min: 6e4,
+      required: true,
+      default: 6e5
+    },
+    updatedBy: {
+      type: import_mongoose20.Schema.Types.ObjectId,
+      ref: "User"
+    }
+  },
+  { timestamps: true }
+);
+var CurfewConfig_default = import_mongoose20.default.models.CurfewConfig || import_mongoose20.default.model("CurfewConfig", CurfewConfigSchema);
+
+// server/models/GatePassExtension.ts
+var import_mongoose21 = __toESM(require("mongoose"));
+function generateExtensionId() {
+  const random = Math.random().toString(36).slice(2, 7).toUpperCase();
+  return `GPEXT-${Date.now()}-${random}`;
+}
+var GatePassExtensionSchema = new import_mongoose21.Schema(
+  {
+    extensionId: {
+      type: String,
+      unique: true,
+      default: generateExtensionId,
+      index: true
+    },
+    gatePassId: {
+      type: String,
+      required: true,
+      index: true
+    },
+    gatePassRef: {
+      type: import_mongoose21.Schema.Types.ObjectId,
+      ref: "GatePass",
+      required: true,
+      index: true
+    },
+    userId: {
+      type: import_mongoose21.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      index: true
+    },
+    requestedBy: {
+      type: import_mongoose21.Schema.Types.ObjectId,
+      ref: "User",
+      required: true
+    },
+    currentExpectedReturnTime: {
+      type: Date,
+      required: true
+    },
+    requestedReturnTime: {
+      type: Date,
+      required: true
+    },
+    reason: {
+      type: String,
+      required: true,
+      trim: true
+    },
+    status: {
+      type: String,
+      enum: ["PENDING", "APPROVED", "REJECTED"],
+      required: true,
+      default: "PENDING",
+      index: true
+    },
+    reviewedBy: {
+      type: import_mongoose21.Schema.Types.ObjectId,
+      ref: "User"
+    },
+    reviewedAt: {
+      type: Date
+    },
+    rejectionReason: {
+      type: String,
+      trim: true
+    }
+  },
+  { timestamps: true }
+);
+GatePassExtensionSchema.index(
+  { gatePassRef: 1, status: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { status: "PENDING" }
+  }
+);
+var GatePassExtension_default = import_mongoose21.default.models.GatePassExtension || import_mongoose21.default.model("GatePassExtension", GatePassExtensionSchema);
+
+// server/services/gateQrToken.ts
+var import_crypto = __toESM(require("crypto"));
+
+// server/models/QRTokenLog.ts
+var import_mongoose22 = __toESM(require("mongoose"));
+var QRTokenLogSchema = new import_mongoose22.Schema(
+  {
+    tokenHash: {
+      type: String,
+      required: true,
+      unique: true,
+      index: true
+    },
+    userId: {
+      type: import_mongoose22.Schema.Types.ObjectId,
+      ref: "User",
+      required: true,
+      index: true
+    },
+    expiresAt: {
+      type: Date,
+      required: true,
+      index: true
+    },
+    usedAt: {
+      type: Date
+    },
+    consumed: {
+      type: Boolean,
+      default: false,
+      required: true,
+      index: true
+    }
+  },
+  {
+    timestamps: true
+  }
+);
+QRTokenLogSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+var QRTokenLog_default = import_mongoose22.default.models.QRTokenLog || import_mongoose22.default.model("QRTokenLog", QRTokenLogSchema);
+
+// server/config/gate.ts
+var GATE_QR_TOKEN_TTL_SECONDS = Number.parseInt(process.env.GATE_QR_TOKEN_TTL_SECONDS || "60", 10);
+var GATE_CURFEW_CHECK_INTERVAL_MS = Number.parseInt(
+  process.env.GATE_CURFEW_CHECK_INTERVAL_MS || `${10 * 60 * 1e3}`,
+  10
+);
+var GATE_CAMPUS_CUTOFF_HOUR = Number.parseInt(process.env.GATE_CAMPUS_CUTOFF_HOUR || "19", 10);
+var GATE_CAMPUS_CUTOFF_MINUTE = Number.parseInt(process.env.GATE_CAMPUS_CUTOFF_MINUTE || "30", 10);
+var GATE_QR_HMAC_SECRET = process.env.GATE_QR_HMAC_SECRET || JWT_SECRET;
+
+// server/services/gateQrToken.ts
+function signPayload(payload) {
+  const payloadJson = JSON.stringify(payload);
+  return import_crypto.default.createHmac("sha256", GATE_QR_HMAC_SECRET).update(payloadJson).digest("hex");
+}
+function hashToken(token) {
+  return import_crypto.default.createHash("sha256").update(token).digest("hex");
+}
+function toBase64Url(value) {
+  return Buffer.from(value, "utf8").toString("base64url");
+}
+function fromBase64Url(value) {
+  return Buffer.from(value, "base64url").toString("utf8");
+}
+async function createSignedGateQrToken(input) {
+  const payload = {
+    userId: input.userId,
+    gatePassId: input.gatePassId,
+    stage: input.stage,
+    timestamp: Date.now(),
+    nonce: import_crypto.default.randomUUID()
+  };
+  const signature = signPayload(payload);
+  const envelope = { payload, signature };
+  const token = toBase64Url(JSON.stringify(envelope));
+  const expiresAt = new Date(payload.timestamp + GATE_QR_TOKEN_TTL_SECONDS * 1e3);
+  await QRTokenLog_default.create({
+    tokenHash: hashToken(token),
+    userId: payload.userId,
+    expiresAt,
+    consumed: false
+  });
+  return { token, expiresAt, ttlSeconds: GATE_QR_TOKEN_TTL_SECONDS };
+}
+function parseAndValidateSignedToken(token) {
+  try {
+    const envelopeRaw = fromBase64Url(token);
+    const envelope = JSON.parse(envelopeRaw);
+    if (!envelope?.payload || !envelope?.signature) {
+      return { valid: false, error: "Malformed token" };
+    }
+    const expectedSignature = signPayload(envelope.payload);
+    const expectedBuffer = Buffer.from(expectedSignature, "hex");
+    const incomingBuffer = Buffer.from(envelope.signature, "hex");
+    if (expectedBuffer.length !== incomingBuffer.length) {
+      return { valid: false, error: "Invalid token signature" };
+    }
+    const isValidSignature = import_crypto.default.timingSafeEqual(expectedBuffer, incomingBuffer);
+    if (!isValidSignature) {
+      return { valid: false, error: "Invalid token signature" };
+    }
+    const now = Date.now();
+    const expiresAtMs = envelope.payload.timestamp + GATE_QR_TOKEN_TTL_SECONDS * 1e3;
+    if (now > expiresAtMs) {
+      return { valid: false, error: "Token expired" };
+    }
+    return { valid: true, payload: envelope.payload };
+  } catch (error) {
+    return { valid: false, error: error instanceof Error ? error.message : "Token parse failed" };
+  }
+}
+async function consumeTokenIfUsable(token) {
+  const tokenHash = hashToken(token);
+  const existing = await QRTokenLog_default.findOne({ tokenHash });
+  if (!existing) {
+    return { success: false, error: "Token not recognized" };
+  }
+  if (existing.consumed) {
+    return { success: false, error: "Token already used" };
+  }
+  if (existing.expiresAt.getTime() < Date.now()) {
+    return { success: false, error: "Token expired" };
+  }
+  existing.consumed = true;
+  existing.usedAt = /* @__PURE__ */ new Date();
+  await existing.save();
+  return { success: true };
+}
+
+// server/services/mealCountCache.ts
+var CACHE_TTL_MS = 5 * 60 * 1e3;
+var cacheStore = /* @__PURE__ */ new Map();
+function getDayKey() {
+  const now = /* @__PURE__ */ new Date();
+  const year = now.getFullYear();
+  const month = `${now.getMonth() + 1}`.padStart(2, "0");
+  const day = `${now.getDate()}`.padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+function readMealCountCache(key) {
+  const entry = cacheStore.get(key);
+  if (!entry) {
+    return null;
+  }
+  const now = Date.now();
+  const todayKey = getDayKey();
+  if (entry.expiresAt <= now || entry.dayKey !== todayKey) {
+    cacheStore.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+function writeMealCountCache(key, value) {
+  cacheStore.set(key, {
+    value,
+    expiresAt: Date.now() + CACHE_TTL_MS,
+    dayKey: getDayKey()
+  });
+}
+function invalidateMealCountCache() {
+  cacheStore.clear();
+}
+
+// server/routes/gate.ts
+var router15 = import_express15.default.Router();
+router15.get("/health", (_req, res) => {
+  return res.status(200).json({ ok: true, module: "gate" });
+});
+var scanLimiter = (0, import_express_rate_limit.default)({
+  windowMs: 60 * 1e3,
+  max: 25,
+  message: { error: "Too many scan attempts, please try again in a minute." },
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const requestUser = req.user;
+    return requestUser?.id || req.ip || "unknown-scan-client";
+  }
+});
+var objectId = import_zod.z.string().refine((value) => import_mongoose23.default.Types.ObjectId.isValid(value), {
+  message: "Invalid id"
+});
+var createPassSchema = import_zod.z.object({
+  category: import_zod.z.enum(["HOME", "PERSONAL", "MEDICAL", "ACADEMIC", "OTHER"]).default("OTHER"),
+  reason: import_zod.z.string().trim().min(3),
+  destination: import_zod.z.string().trim().min(2),
+  emergencyContact: import_zod.z.string().trim().optional(),
+  requestedExitTime: import_zod.z.string().datetime().optional(),
+  expectedReturnTime: import_zod.z.string().datetime()
+});
+var approveSchema = import_zod.z.object({
+  approvedReturnTime: import_zod.z.string().datetime().optional()
+});
+var rejectSchema = import_zod.z.object({
+  rejectionReason: import_zod.z.string().trim().min(3)
+});
+var bulkActionSchema = import_zod.z.object({
+  gatePassIds: import_zod.z.array(import_zod.z.string().trim().min(3)).min(1).max(100),
+  action: import_zod.z.enum(["APPROVE", "REJECT"]),
+  approvedReturnTime: import_zod.z.string().datetime().optional(),
+  rejectionReason: import_zod.z.string().trim().min(3).optional()
+});
+var curfewConfigSchema = import_zod.z.object({
+  curfewHour: import_zod.z.number().int().min(0).max(23),
+  curfewMinute: import_zod.z.number().int().min(0).max(59),
+  checkIntervalMs: import_zod.z.number().int().min(6e4).max(24 * 60 * 60 * 1e3).optional()
+});
+var extensionCreateSchema = import_zod.z.object({
+  requestedReturnTime: import_zod.z.string().datetime(),
+  reason: import_zod.z.string().trim().min(3)
+});
+var extensionReviewSchema = import_zod.z.object({
+  rejectionReason: import_zod.z.string().trim().min(3).optional()
+});
+var scanSchema = import_zod.z.object({
+  token: import_zod.z.string().min(20),
+  latitude: import_zod.z.number().optional(),
+  longitude: import_zod.z.number().optional()
+});
+function getDistanceMeters(lat1, lon1, lat2, lon2) {
+  const radius = 6371e3;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return radius * c;
+}
+async function getOrCreateGateState(userId) {
+  const existing = await StudentGateState_default.findOne({ userId });
+  if (existing) return existing;
+  return StudentGateState_default.create({ userId, currentState: "INSIDE_HOSTEL", attendanceLocked: false });
+}
+function resolvePassUserId(userId) {
+  if (typeof userId === "string") {
+    return userId;
+  }
+  if (userId instanceof import_mongoose23.default.Types.ObjectId) {
+    return userId.toString();
+  }
+  if (typeof userId === "object" && userId !== null && "_id" in userId) {
+    const idValue = userId._id;
+    if (idValue instanceof import_mongoose23.default.Types.ObjectId) {
+      return idValue.toString();
+    }
+    if (typeof idValue === "string") {
+      return idValue;
+    }
+  }
+  return "";
+}
+async function addGateLog(input) {
+  await GateLog_default.create({
+    userId: new import_mongoose23.default.Types.ObjectId(input.userId),
+    gatePassId: input.gatePassId,
+    type: input.type,
+    timestamp: /* @__PURE__ */ new Date(),
+    markedBy: input.markedBy ? new import_mongoose23.default.Types.ObjectId(input.markedBy) : void 0,
+    metadata: input.metadata || {}
+  });
+}
+async function addSystemActionLogIfPossible(input) {
+  if (!input.userId || !import_mongoose23.default.Types.ObjectId.isValid(input.userId)) {
+    return;
+  }
+  try {
+    await addGateLog({
+      userId: input.userId,
+      gatePassId: input.gatePassId,
+      type: "SYSTEM_ACTION",
+      markedBy: input.markedBy,
+      metadata: input.metadata
+    });
+  } catch (error) {
+    console.warn("Failed to record gate system action log", error);
+  }
+}
+async function createGateNotification(input) {
+  try {
+    await Notification_default.updateOne(
+      {
+        gatePassId: input.gatePassId,
+        type: input.type,
+        recipientId: new import_mongoose23.default.Types.ObjectId(input.recipientId)
+      },
+      {
+        $set: {
+          studentId: new import_mongoose23.default.Types.ObjectId(input.studentId),
+          title: input.title,
+          message: input.message,
+          details: input.details || {},
+          read: false
+        },
+        $setOnInsert: {
+          gatePassId: input.gatePassId,
+          type: input.type,
+          recipientId: new import_mongoose23.default.Types.ObjectId(input.recipientId)
+        }
+      },
+      { upsert: true }
+    );
+  } catch (error) {
+    console.warn("Failed to create gate notification", error);
+  }
+}
+async function validateScanToken(token, stage) {
+  const parsed = parseAndValidateSignedToken(token);
+  if (!parsed.valid) {
+    return { ok: false, status: 400, error: parsed.error };
+  }
+  if (parsed.payload.stage !== stage) {
+    return { ok: false, status: 400, error: "Invalid token stage" };
+  }
+  return { ok: true, payload: parsed.payload };
+}
+async function consumeValidatedScanToken(token) {
+  const consumeResult = await consumeTokenIfUsable(token);
+  if (!consumeResult.success) {
+    return { ok: false, status: 409, error: consumeResult.error };
+  }
+  return { ok: true };
+}
+router15.post("/passes", authMiddleware, requireRoles(["student"], { allowAdminOverride: false }), async (req, res) => {
+  try {
+    const parsed = createPassSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.flatten() });
+    }
+    if (parsed.data.category === "HOME" && !parsed.data.emergencyContact) {
+      return res.status(400).json({ error: "Emergency contact is required for HOME category." });
+    }
+    const existingPass = await GatePass_default.findOne({
+      userId: req.user.id,
+      status: { $in: ["PENDING", "APPROVED"] }
+    });
+    if (existingPass) {
+      if (existingPass.status === "PENDING" || existingPass.status === "APPROVED" && !existingPass.exitMarkedAt) {
+        await GatePass_default.deleteOne({ _id: existingPass._id });
+      } else {
+        return res.status(409).json({
+          error: "Active movement detected. You already have an approved pass in use. Please complete your current return flow before applying for a new pass."
+        });
+      }
+    }
+    const gatePass = await GatePass_default.create({
+      userId: req.user.id,
+      category: parsed.data.category,
+      reason: parsed.data.reason,
+      destination: parsed.data.destination,
+      emergencyContact: parsed.data.emergencyContact,
+      requestedExitTime: parsed.data.requestedExitTime ? new Date(parsed.data.requestedExitTime) : void 0,
+      expectedReturnTime: new Date(parsed.data.expectedReturnTime),
+      status: "PENDING"
+    });
+    await getOrCreateGateState(req.user.id);
+    return res.status(201).json({ success: true, gatePass });
+  } catch (error) {
+    return res.status(500).json({ error: "Failed to create gate pass" });
+  }
+});
+router15.delete("/passes/:gatePassId", authMiddleware, requireRoles(["student"], { allowAdminOverride: false }), async (req, res) => {
+  try {
+    const gatePass = await GatePass_default.findOne({ gatePassId: req.params.gatePassId, userId: req.user.id });
+    if (!gatePass) {
+      return res.status(404).json({ error: "Gate pass not found" });
+    }
+    if (gatePass.status !== "PENDING") {
+      return res.status(409).json({ error: "Only pending gate passes can be cancelled." });
+    }
+    await GatePass_default.deleteOne({ _id: gatePass._id });
+    return res.json({ success: true, message: "Gate pass cancelled successfully." });
+  } catch (error) {
+    return res.status(500).json({ error: "Failed to cancel gate pass" });
+  }
+});
+router15.get("/passes/my", authMiddleware, requireRoles(["student"], { allowAdminOverride: false }), async (req, res) => {
+  try {
+    const passes = await GatePass_default.find({ userId: req.user.id }).sort({ createdAt: -1 }).lean();
+    const gateState = await getOrCreateGateState(req.user.id);
+    return res.json({ passes, gateState });
+  } catch (error) {
+    return res.status(500).json({ error: "Failed to fetch gate passes" });
+  }
+});
+router15.get("/passes/pending", authMiddleware, requireRoles(["admin"]), async (_req, res) => {
+  const passes = await GatePass_default.find({ status: "PENDING" }).populate("userId", "name registerId hostelBlock roomNumber").sort({ createdAt: -1 }).lean();
+  return res.json({ passes });
+});
+router15.get("/passes/approved", authMiddleware, requireRoles(["admin", "gatekeeper"]), async (_req, res) => {
+  const passes = await GatePass_default.find({ status: "APPROVED" }).populate("userId", "name registerId hostelBlock roomNumber").sort({ expectedReturnTime: 1 }).lean();
+  return res.json({ passes });
+});
+router15.post("/passes/:gatePassId/approve", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  try {
+    const body = approveSchema.safeParse(req.body || {});
+    if (!body.success) {
+      return res.status(400).json({ error: body.error.flatten() });
+    }
+    const gatePass = await GatePass_default.findOne({ gatePassId: req.params.gatePassId });
+    if (!gatePass) {
+      return res.status(404).json({ error: "Gate pass not found" });
+    }
+    if (gatePass.status !== "PENDING") {
+      return res.status(409).json({ error: "Only pending gate pass can be approved" });
+    }
+    gatePass.status = "APPROVED";
+    gatePass.approvedBy = new import_mongoose23.default.Types.ObjectId(req.user.id);
+    gatePass.approvalTimestamp = /* @__PURE__ */ new Date();
+    gatePass.approvedReturnTime = body.data.approvedReturnTime ? new Date(body.data.approvedReturnTime) : gatePass.expectedReturnTime;
+    await gatePass.save();
+    await createGateNotification({
+      recipientId: gatePass.userId.toString(),
+      studentId: gatePass.userId.toString(),
+      gatePassId: gatePass.gatePassId,
+      type: "PASS_APPROVED",
+      title: "Gate Pass Approved",
+      message: `Your gate pass ${gatePass.gatePassId} has been approved.`,
+      details: {
+        destination: gatePass.destination,
+        approvedReturnTime: gatePass.approvedReturnTime
+      }
+    });
+    invalidateMealCountCache();
+    return res.json({ success: true, gatePass });
+  } catch (error) {
+    return res.status(500).json({ error: "Failed to approve gate pass" });
+  }
+});
+router15.post("/passes/:gatePassId/reject", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  try {
+    const body = rejectSchema.safeParse(req.body);
+    if (!body.success) {
+      return res.status(400).json({ error: body.error.flatten() });
+    }
+    const gatePass = await GatePass_default.findOne({ gatePassId: req.params.gatePassId });
+    if (!gatePass) {
+      return res.status(404).json({ error: "Gate pass not found" });
+    }
+    if (gatePass.status !== "PENDING") {
+      return res.status(409).json({ error: "Only pending gate pass can be rejected" });
+    }
+    gatePass.status = "REJECTED";
+    gatePass.rejectionReason = body.data.rejectionReason;
+    gatePass.approvedBy = new import_mongoose23.default.Types.ObjectId(req.user.id);
+    gatePass.approvalTimestamp = /* @__PURE__ */ new Date();
+    await gatePass.save();
+    await createGateNotification({
+      recipientId: gatePass.userId.toString(),
+      studentId: gatePass.userId.toString(),
+      gatePassId: gatePass.gatePassId,
+      type: "PASS_REJECTED",
+      title: "Gate Pass Rejected",
+      message: `Your gate pass ${gatePass.gatePassId} was rejected by admin.`,
+      details: {
+        destination: gatePass.destination,
+        rejectionReason: gatePass.rejectionReason
+      }
+    });
+    invalidateMealCountCache();
+    return res.json({ success: true, gatePass });
+  } catch (error) {
+    return res.status(500).json({ error: "Failed to reject gate pass" });
+  }
+});
+router15.post("/passes/bulk-action", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  try {
+    const parsed = bulkActionSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.flatten() });
+    }
+    const { gatePassIds, action, approvedReturnTime } = parsed.data;
+    const rejectionReason = parsed.data.rejectionReason || "Rejected by administrator.";
+    const pendingPasses = await GatePass_default.find({
+      gatePassId: { $in: gatePassIds },
+      status: "PENDING"
+    });
+    const passMap = new Map(pendingPasses.map((pass) => [pass.gatePassId, pass]));
+    const processed = [];
+    const skipped = [];
+    for (const gatePassId of gatePassIds) {
+      const gatePass = passMap.get(gatePassId);
+      if (!gatePass) {
+        skipped.push({ gatePassId, reason: "Not found or not pending" });
+        continue;
+      }
+      if (action === "APPROVE") {
+        gatePass.status = "APPROVED";
+        gatePass.approvedBy = new import_mongoose23.default.Types.ObjectId(req.user.id);
+        gatePass.approvalTimestamp = /* @__PURE__ */ new Date();
+        gatePass.approvedReturnTime = approvedReturnTime ? new Date(approvedReturnTime) : gatePass.expectedReturnTime;
+        await gatePass.save();
+        await createGateNotification({
+          recipientId: gatePass.userId.toString(),
+          studentId: gatePass.userId.toString(),
+          gatePassId: gatePass.gatePassId,
+          type: "PASS_APPROVED",
+          title: "Gate Pass Approved",
+          message: `Your gate pass ${gatePass.gatePassId} has been approved.`,
+          details: {
+            destination: gatePass.destination,
+            approvedReturnTime: gatePass.approvedReturnTime
+          }
+        });
+      } else {
+        gatePass.status = "REJECTED";
+        gatePass.rejectionReason = rejectionReason;
+        gatePass.approvedBy = new import_mongoose23.default.Types.ObjectId(req.user.id);
+        gatePass.approvalTimestamp = /* @__PURE__ */ new Date();
+        await gatePass.save();
+        await createGateNotification({
+          recipientId: gatePass.userId.toString(),
+          studentId: gatePass.userId.toString(),
+          gatePassId: gatePass.gatePassId,
+          type: "PASS_REJECTED",
+          title: "Gate Pass Rejected",
+          message: `Your gate pass ${gatePass.gatePassId} was rejected by admin.`,
+          details: {
+            destination: gatePass.destination,
+            rejectionReason
+          }
+        });
+      }
+      processed.push(gatePass.gatePassId);
+    }
+    invalidateMealCountCache();
+    return res.json({
+      success: true,
+      action,
+      processedCount: processed.length,
+      processed,
+      skipped
+    });
+  } catch (_error) {
+    return res.status(500).json({ error: "Failed to process bulk action" });
+  }
+});
+router15.post("/passes/:gatePassId/mark-exit", authMiddleware, requireRoles(["gatekeeper"]), async (req, res) => {
+  try {
+    const gatePass = await GatePass_default.findOne({ gatePassId: req.params.gatePassId });
+    if (!gatePass) {
+      return res.status(404).json({ error: "Gate pass not found" });
+    }
+    if (gatePass.status !== "APPROVED") {
+      return res.status(409).json({ error: "Exit can be marked only for approved gate pass" });
+    }
+    const gateState = await getOrCreateGateState(gatePass.userId.toString());
+    if (gateState.currentState === "OUTSIDE_CAMPUS") {
+      return res.status(409).json({ error: "Exit already marked" });
+    }
+    const now = /* @__PURE__ */ new Date();
+    gatePass.exitMarkedAt = now;
+    await gatePass.save();
+    gateState.currentState = "OUTSIDE_CAMPUS";
+    gateState.lastExitTime = now;
+    await gateState.save();
+    await addGateLog({
+      userId: gatePass.userId.toString(),
+      gatePassId: gatePass.gatePassId,
+      type: "EXIT",
+      markedBy: req.user.id,
+      metadata: { source: "mark-exit" }
+    });
+    invalidateMealCountCache();
+    return res.json({ success: true, gatePass, gateState });
+  } catch (error) {
+    return res.status(500).json({ error: "Failed to mark exit" });
+  }
+});
+router15.get("/passes/:gatePassId/qr-token", authMiddleware, requireRoles(["student"], { allowAdminOverride: false }), async (req, res) => {
+  try {
+    const stage = req.query.stage || "EXIT";
+    if (stage !== "EXIT" && stage !== "CAMPUS_ENTRY" && stage !== "HOSTEL_ENTRY") {
+      return res.status(400).json({ error: "Invalid stage" });
+    }
+    const gatePass = await GatePass_default.findOne({ gatePassId: req.params.gatePassId, userId: req.user.id });
+    if (!gatePass) {
+      return res.status(404).json({ error: "Gate pass not found" });
+    }
+    if (gatePass.status !== "APPROVED" && gatePass.status !== "LATE") {
+      return res.status(409).json({ error: "QR token can be generated only for active return flow" });
+    }
+    const tokenData = await createSignedGateQrToken({
+      userId: req.user.id,
+      gatePassId: gatePass.gatePassId,
+      stage
+    });
+    return res.json({ success: true, ...tokenData });
+  } catch (error) {
+    return res.status(500).json({ error: "Failed to create QR token" });
+  }
+});
+router15.get("/extensions/my", authMiddleware, requireRoles(["student"], { allowAdminOverride: false }), async (req, res) => {
+  try {
+    const extensions = await GatePassExtension_default.find({ userId: req.user.id }).sort({ createdAt: -1 }).limit(100).lean();
+    return res.json({ extensions });
+  } catch (_error) {
+    return res.status(500).json({ error: "Failed to fetch extension requests" });
+  }
+});
+router15.post("/passes/:gatePassId/extensions", authMiddleware, requireRoles(["student"], { allowAdminOverride: false }), async (req, res) => {
+  try {
+    const body = extensionCreateSchema.safeParse(req.body || {});
+    if (!body.success) {
+      return res.status(400).json({ error: body.error.flatten() });
+    }
+    const gatePass = await GatePass_default.findOne({
+      gatePassId: req.params.gatePassId,
+      userId: req.user.id,
+      status: { $in: ["APPROVED", "LATE"] }
+    });
+    if (!gatePass) {
+      return res.status(404).json({ error: "Active gate pass not found" });
+    }
+    if (gatePass.enteredHostelAt) {
+      return res.status(409).json({ error: "Cannot request extension for completed pass" });
+    }
+    const requestedReturnTime = new Date(body.data.requestedReturnTime);
+    if (requestedReturnTime.getTime() <= gatePass.expectedReturnTime.getTime()) {
+      return res.status(400).json({ error: "Requested return time must be after current expected return time" });
+    }
+    const existingPending = await GatePassExtension_default.findOne({ gatePassRef: gatePass._id, status: "PENDING" });
+    if (existingPending) {
+      return res.status(409).json({ error: "A pending extension request already exists for this gate pass" });
+    }
+    const extension = await GatePassExtension_default.create({
+      gatePassId: gatePass.gatePassId,
+      gatePassRef: gatePass._id,
+      userId: gatePass.userId,
+      requestedBy: gatePass.userId,
+      currentExpectedReturnTime: gatePass.expectedReturnTime,
+      requestedReturnTime,
+      reason: body.data.reason,
+      status: "PENDING"
+    });
+    return res.status(201).json({ success: true, extension });
+  } catch (_error) {
+    return res.status(500).json({ error: "Failed to create extension request" });
+  }
+});
+router15.get("/extensions/pending", authMiddleware, requireRoles(["admin"]), async (_req, res) => {
+  try {
+    const extensions = await GatePassExtension_default.find({ status: "PENDING" }).populate("userId", "name registerId hostelBlock roomNumber").sort({ createdAt: -1 }).lean();
+    return res.json({ extensions });
+  } catch (_error) {
+    return res.status(500).json({ error: "Failed to fetch pending extension requests" });
+  }
+});
+router15.post("/extensions/:extensionId/approve", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  try {
+    const extension = await GatePassExtension_default.findOne({ extensionId: req.params.extensionId, status: "PENDING" });
+    if (!extension) {
+      return res.status(404).json({ error: "Extension request not found" });
+    }
+    const gatePass = await GatePass_default.findById(extension.gatePassRef);
+    if (!gatePass || gatePass.status !== "APPROVED" && gatePass.status !== "LATE") {
+      return res.status(409).json({ error: "Gate pass is no longer active" });
+    }
+    gatePass.expectedReturnTime = extension.requestedReturnTime;
+    if (gatePass.approvedReturnTime && gatePass.approvedReturnTime < extension.requestedReturnTime) {
+      gatePass.approvedReturnTime = extension.requestedReturnTime;
+    }
+    await gatePass.save();
+    extension.status = "APPROVED";
+    extension.reviewedBy = new import_mongoose23.default.Types.ObjectId(req.user.id);
+    extension.reviewedAt = /* @__PURE__ */ new Date();
+    await extension.save();
+    await createGateNotification({
+      recipientId: extension.userId.toString(),
+      studentId: extension.userId.toString(),
+      gatePassId: extension.gatePassId,
+      type: "EXTENSION_APPROVED",
+      title: "Extension Approved",
+      message: `Your extension request (${extension.extensionId}) has been approved.`,
+      details: {
+        approvedReturnTime: extension.requestedReturnTime,
+        extensionRequestedReturnTime: extension.requestedReturnTime
+      }
+    });
+    return res.json({ success: true, extension, gatePass });
+  } catch (_error) {
+    return res.status(500).json({ error: "Failed to approve extension request" });
+  }
+});
+router15.post("/extensions/:extensionId/reject", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  try {
+    const body = extensionReviewSchema.safeParse(req.body || {});
+    if (!body.success) {
+      return res.status(400).json({ error: body.error.flatten() });
+    }
+    const extension = await GatePassExtension_default.findOne({ extensionId: req.params.extensionId, status: "PENDING" });
+    if (!extension) {
+      return res.status(404).json({ error: "Extension request not found" });
+    }
+    extension.status = "REJECTED";
+    extension.rejectionReason = body.data.rejectionReason || "Rejected by administrator.";
+    extension.reviewedBy = new import_mongoose23.default.Types.ObjectId(req.user.id);
+    extension.reviewedAt = /* @__PURE__ */ new Date();
+    await extension.save();
+    await createGateNotification({
+      recipientId: extension.userId.toString(),
+      studentId: extension.userId.toString(),
+      gatePassId: extension.gatePassId,
+      type: "EXTENSION_REJECTED",
+      title: "Extension Rejected",
+      message: `Your extension request (${extension.extensionId}) was rejected.`,
+      details: {
+        rejectionReason: extension.rejectionReason,
+        extensionRequestedReturnTime: extension.requestedReturnTime
+      }
+    });
+    return res.json({ success: true, extension });
+  } catch (_error) {
+    return res.status(500).json({ error: "Failed to reject extension request" });
+  }
+});
+router15.post("/scan/exit", authMiddleware, requireRoles(["gatekeeper"]), scanLimiter, async (req, res) => {
+  try {
+    const parsed = scanSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.flatten() });
+    }
+    const tokenCheck = await validateScanToken(parsed.data.token, "EXIT");
+    if (!tokenCheck.ok) {
+      await addSystemActionLogIfPossible({
+        gatePassId: "N/A",
+        markedBy: req.user?.id,
+        metadata: { source: "scan-exit", outcome: "TOKEN_REJECTED", reason: tokenCheck.error }
+      });
+      return res.status(tokenCheck.status).json({ error: tokenCheck.error });
+    }
+    const gatePass = await GatePass_default.findOne({
+      gatePassId: tokenCheck.payload.gatePassId,
+      userId: tokenCheck.payload.userId
+    });
+    if (!gatePass) {
+      return res.status(404).json({ error: "Gate pass not found" });
+    }
+    if (gatePass.status !== "APPROVED") {
+      return res.status(409).json({ error: "Exit allowed only for approved passes" });
+    }
+    if (gatePass.exitMarkedAt) {
+      return res.status(409).json({ error: "Exit already marked for this pass" });
+    }
+    const gateState = await getOrCreateGateState(tokenCheck.payload.userId);
+    if (gateState.currentState !== "INSIDE_HOSTEL" && gateState.currentState !== "INSIDE_CAMPUS") {
+      return res.status(409).json({ error: "Student must be inside campus to exit" });
+    }
+    const consumeResult = await consumeValidatedScanToken(parsed.data.token);
+    if (!consumeResult.ok) {
+      return res.status(consumeResult.status).json({ error: consumeResult.error });
+    }
+    const now = /* @__PURE__ */ new Date();
+    gatePass.exitMarkedAt = now;
+    await gatePass.save();
+    gateState.currentState = "OUTSIDE_CAMPUS";
+    gateState.lastExitTime = now;
+    await gateState.save();
+    await addGateLog({
+      userId: tokenCheck.payload.userId,
+      gatePassId: gatePass.gatePassId,
+      type: "EXIT",
+      markedBy: req.user.id,
+      metadata: { latitude: parsed.data.latitude, longitude: parsed.data.longitude }
+    });
+    invalidateMealCountCache();
+    return res.json({ success: true, gatePass, gateState });
+  } catch (error) {
+    return res.status(500).json({ error: "Failed to verify exit" });
+  }
+});
+router15.post("/scan/campus-entry", authMiddleware, requireRoles(["gatekeeper"]), scanLimiter, async (req, res) => {
+  try {
+    const parsed = scanSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.flatten() });
+    }
+    const tokenCheck = await validateScanToken(parsed.data.token, "CAMPUS_ENTRY");
+    if (!tokenCheck.ok) {
+      await addSystemActionLogIfPossible({
+        gatePassId: "N/A",
+        markedBy: req.user?.id,
+        metadata: { source: "scan-campus-entry", outcome: "TOKEN_REJECTED", reason: tokenCheck.error }
+      });
+      return res.status(tokenCheck.status).json({ error: tokenCheck.error });
+    }
+    const gatePass = await GatePass_default.findOne({
+      gatePassId: tokenCheck.payload.gatePassId,
+      userId: tokenCheck.payload.userId
+    });
+    if (!gatePass) {
+      await addSystemActionLogIfPossible({
+        userId: tokenCheck.payload.userId,
+        gatePassId: tokenCheck.payload.gatePassId,
+        markedBy: req.user?.id,
+        metadata: { source: "scan-campus-entry", outcome: "PASS_NOT_FOUND" }
+      });
+      return res.status(404).json({ error: "Gate pass not found" });
+    }
+    if (gatePass.status !== "APPROVED" && gatePass.status !== "LATE") {
+      await addSystemActionLogIfPossible({
+        userId: tokenCheck.payload.userId,
+        gatePassId: gatePass.gatePassId,
+        markedBy: req.user?.id,
+        metadata: { source: "scan-campus-entry", outcome: "INVALID_PASS_STATUS", status: gatePass.status }
+      });
+      return res.status(409).json({ error: "Gate pass is not in entry-allowed status" });
+    }
+    if (gatePass.enteredCampusAt) {
+      await addSystemActionLogIfPossible({
+        userId: tokenCheck.payload.userId,
+        gatePassId: gatePass.gatePassId,
+        markedBy: req.user?.id,
+        metadata: { source: "scan-campus-entry", outcome: "DUPLICATE_SCAN" }
+      });
+      return res.status(409).json({ error: "Campus entry already recorded for this pass" });
+    }
+    const gateState = await getOrCreateGateState(tokenCheck.payload.userId);
+    if (gateState.currentState !== "OUTSIDE_CAMPUS") {
+      await addSystemActionLogIfPossible({
+        userId: tokenCheck.payload.userId,
+        gatePassId: gatePass.gatePassId,
+        markedBy: req.user?.id,
+        metadata: {
+          source: "scan-campus-entry",
+          outcome: "INVALID_STATE_TRANSITION",
+          expectedState: "OUTSIDE_CAMPUS",
+          currentState: gateState.currentState
+        }
+      });
+      return res.status(409).json({ error: "Invalid state transition: expected OUTSIDE_CAMPUS" });
+    }
+    const consumeResult = await consumeValidatedScanToken(parsed.data.token);
+    if (!consumeResult.ok) {
+      await addSystemActionLogIfPossible({
+        userId: tokenCheck.payload.userId,
+        gatePassId: gatePass.gatePassId,
+        markedBy: req.user?.id,
+        metadata: { source: "scan-campus-entry", outcome: "TOKEN_CONSUME_REJECTED", reason: consumeResult.error }
+      });
+      return res.status(consumeResult.status).json({ error: consumeResult.error });
+    }
+    const now = /* @__PURE__ */ new Date();
+    gatePass.enteredCampusAt = now;
+    gatePass.actualReturnTime = now;
+    if (now.getTime() > gatePass.expectedReturnTime.getTime()) {
+      gateState.attendanceLocked = true;
+      gatePass.status = "LATE";
+      gatePass.finalStatus = "LATE";
+    }
+    await gatePass.save();
+    gateState.currentState = "INSIDE_CAMPUS";
+    gateState.lastCampusEntryTime = now;
+    await gateState.save();
+    await addGateLog({
+      userId: tokenCheck.payload.userId,
+      gatePassId: gatePass.gatePassId,
+      type: "CAMPUS_ENTRY",
+      markedBy: req.user.id,
+      metadata: { latitude: parsed.data.latitude, longitude: parsed.data.longitude }
+    });
+    invalidateMealCountCache();
+    return res.json({ success: true, gatePass, gateState });
+  } catch (error) {
+    return res.status(500).json({ error: "Failed to verify campus entry" });
+  }
+});
+router15.post("/scan/hostel-entry", authMiddleware, requireRoles(["gatekeeper"]), scanLimiter, async (req, res) => {
+  try {
+    const parsed = scanSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.flatten() });
+    }
+    const tokenCheck = await validateScanToken(parsed.data.token, "HOSTEL_ENTRY");
+    if (!tokenCheck.ok) {
+      await addSystemActionLogIfPossible({
+        gatePassId: "N/A",
+        markedBy: req.user?.id,
+        metadata: { source: "scan-hostel-entry", outcome: "TOKEN_REJECTED", reason: tokenCheck.error }
+      });
+      return res.status(tokenCheck.status).json({ error: tokenCheck.error });
+    }
+    const gatePass = await GatePass_default.findOne({
+      gatePassId: tokenCheck.payload.gatePassId,
+      userId: tokenCheck.payload.userId
+    });
+    if (!gatePass) {
+      await addSystemActionLogIfPossible({
+        userId: tokenCheck.payload.userId,
+        gatePassId: tokenCheck.payload.gatePassId,
+        markedBy: req.user?.id,
+        metadata: { source: "scan-hostel-entry", outcome: "PASS_NOT_FOUND" }
+      });
+      return res.status(404).json({ error: "Gate pass not found" });
+    }
+    if (gatePass.status !== "APPROVED" && gatePass.status !== "LATE") {
+      await addSystemActionLogIfPossible({
+        userId: tokenCheck.payload.userId,
+        gatePassId: gatePass.gatePassId,
+        markedBy: req.user?.id,
+        metadata: { source: "scan-hostel-entry", outcome: "INVALID_PASS_STATUS", status: gatePass.status }
+      });
+      return res.status(409).json({ error: "Gate pass is not in entry-allowed status" });
+    }
+    if (gatePass.enteredHostelAt) {
+      await addSystemActionLogIfPossible({
+        userId: tokenCheck.payload.userId,
+        gatePassId: gatePass.gatePassId,
+        markedBy: req.user?.id,
+        metadata: { source: "scan-hostel-entry", outcome: "DUPLICATE_SCAN" }
+      });
+      return res.status(409).json({ error: "Hostel entry already recorded for this pass" });
+    }
+    const gateState = await getOrCreateGateState(tokenCheck.payload.userId);
+    if (gateState.currentState !== "INSIDE_CAMPUS") {
+      await addSystemActionLogIfPossible({
+        userId: tokenCheck.payload.userId,
+        gatePassId: gatePass.gatePassId,
+        markedBy: req.user?.id,
+        metadata: {
+          source: "scan-hostel-entry",
+          outcome: "INVALID_STATE_TRANSITION",
+          expectedState: "INSIDE_CAMPUS",
+          currentState: gateState.currentState
+        }
+      });
+      return res.status(409).json({ error: "Invalid state transition: expected INSIDE_CAMPUS" });
+    }
+    const consumeResult = await consumeValidatedScanToken(parsed.data.token);
+    if (!consumeResult.ok) {
+      await addSystemActionLogIfPossible({
+        userId: tokenCheck.payload.userId,
+        gatePassId: gatePass.gatePassId,
+        markedBy: req.user?.id,
+        metadata: { source: "scan-hostel-entry", outcome: "TOKEN_CONSUME_REJECTED", reason: consumeResult.error }
+      });
+      return res.status(consumeResult.status).json({ error: consumeResult.error });
+    }
+    const userRecord = await User_default.findById(tokenCheck.payload.userId).select("hostelBlock").lean();
+    if (!userRecord) {
+      return res.status(404).json({ error: "User not found" });
+    }
+    const hostelConfig = HOSTEL_LOCATIONS[userRecord.hostelBlock];
+    if (!hostelConfig || !hostelConfig.center || !hostelConfig.radius) {
+      return res.status(400).json({ error: "Hostel geofence not configured for user block" });
+    }
+    if (typeof parsed.data.latitude !== "number" || typeof parsed.data.longitude !== "number") {
+      return res.status(400).json({ error: "Latitude and longitude are required for hostel entry" });
+    }
+    const distance = getDistanceMeters(
+      parsed.data.latitude,
+      parsed.data.longitude,
+      hostelConfig.center.latitude,
+      hostelConfig.center.longitude
+    );
+    if (distance > hostelConfig.radius) {
+      return res.status(400).json({ error: "Location outside hostel radius. Hostel entry denied." });
+    }
+    const now = /* @__PURE__ */ new Date();
+    gatePass.enteredHostelAt = now;
+    gatePass.actualReturnTime = now;
+    if (now.getTime() > gatePass.expectedReturnTime.getTime()) {
+      gateState.attendanceLocked = true;
+      gatePass.status = "LATE";
+      gatePass.finalStatus = "LATE";
+    } else {
+      gatePass.status = "COMPLETED";
+      gatePass.finalStatus = "COMPLETED";
+    }
+    await gatePass.save();
+    gateState.currentState = "INSIDE_HOSTEL";
+    gateState.lastHostelEntryTime = now;
+    await gateState.save();
+    await addGateLog({
+      userId: tokenCheck.payload.userId,
+      gatePassId: gatePass.gatePassId,
+      type: "HOSTEL_ENTRY",
+      markedBy: req.user.id,
+      metadata: {
+        latitude: parsed.data.latitude,
+        longitude: parsed.data.longitude,
+        distance
+      }
+    });
+    invalidateMealCountCache();
+    return res.json({ success: true, gatePass, gateState });
+  } catch (error) {
+    return res.status(500).json({ error: "Failed to verify hostel entry" });
+  }
+});
+router15.get("/outside", authMiddleware, requireRoles(["gatekeeper"]), async (_req, res) => {
+  const outsideStates = await StudentGateState_default.find({ currentState: "OUTSIDE_CAMPUS" }).populate("userId", "name registerId hostelBlock roomNumber").sort({ updatedAt: -1 }).lean();
+  return res.json({ students: outsideStates });
+});
+router15.get("/late", authMiddleware, requireRoles(["admin"]), async (_req, res) => {
+  const latePasses = await GatePass_default.find({ status: "LATE" }).populate("userId", "name registerId hostelBlock roomNumber").sort({ updatedAt: -1 }).lean();
+  return res.json({ passes: latePasses });
+});
+router15.get("/curfew-config", authMiddleware, requireRoles(["admin"]), async (_req, res) => {
+  try {
+    const existing = await CurfewConfig_default.findOne({ key: "default" }).lean();
+    return res.json({
+      curfewHour: existing?.curfewHour ?? 19,
+      curfewMinute: existing?.curfewMinute ?? 30,
+      checkIntervalMs: existing?.checkIntervalMs ?? 6e5
+    });
+  } catch (_error) {
+    return res.status(500).json({ error: "Failed to fetch curfew config" });
+  }
+});
+router15.put("/curfew-config", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  try {
+    const parsed = curfewConfigSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({ error: parsed.error.flatten() });
+    }
+    const config = await CurfewConfig_default.findOneAndUpdate(
+      { key: "default" },
+      {
+        $set: {
+          key: "default",
+          curfewHour: parsed.data.curfewHour,
+          curfewMinute: parsed.data.curfewMinute,
+          updatedBy: new import_mongoose23.default.Types.ObjectId(req.user.id),
+          ...parsed.data.checkIntervalMs ? { checkIntervalMs: parsed.data.checkIntervalMs } : {}
+        }
+      },
+      { new: true, upsert: true }
+    );
+    return res.json({ success: true, config });
+  } catch (_error) {
+    return res.status(500).json({ error: "Failed to update curfew config" });
+  }
+});
+router15.post("/unlock/:userId", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  const parsed = objectId.safeParse(req.params.userId);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Invalid user id" });
+  }
+  const gateState = await getOrCreateGateState(parsed.data);
+  gateState.attendanceLocked = false;
+  await gateState.save();
+  await addGateLog({
+    userId: parsed.data,
+    gatePassId: "N/A",
+    type: "SYSTEM_ACTION",
+    markedBy: req.user.id,
+    metadata: { action: "ATTENDANCE_UNLOCK" }
+  });
+  return res.json({ success: true, gateState });
+});
+router15.post("/passes/:gatePassId/override-hostel-entry", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  try {
+    const gatePass = await GatePass_default.findOne({ gatePassId: req.params.gatePassId });
+    if (!gatePass) {
+      return res.status(404).json({ error: "Gate pass not found" });
+    }
+    if (gatePass.status !== "APPROVED" && gatePass.status !== "LATE") {
+      return res.status(409).json({ error: "Only active pass can be manually closed" });
+    }
+    const now = /* @__PURE__ */ new Date();
+    gatePass.enteredHostelAt = now;
+    gatePass.actualReturnTime = now;
+    gatePass.status = now > gatePass.expectedReturnTime ? "LATE" : "COMPLETED";
+    gatePass.finalStatus = gatePass.status === "LATE" ? "LATE" : "COMPLETED";
+    await gatePass.save();
+    const state = await getOrCreateGateState(gatePass.userId.toString());
+    state.currentState = "INSIDE_HOSTEL";
+    state.lastHostelEntryTime = now;
+    if (gatePass.status === "LATE") {
+      state.attendanceLocked = true;
+    }
+    await state.save();
+    await addGateLog({
+      userId: gatePass.userId.toString(),
+      gatePassId: gatePass.gatePassId,
+      type: "HOSTEL_ENTRY",
+      markedBy: req.user.id,
+      metadata: { source: "ADMIN_OVERRIDE" }
+    });
+    invalidateMealCountCache();
+    return res.json({ success: true, gatePass, gateState: state });
+  } catch (error) {
+    return res.status(500).json({ error: "Override failed" });
+  }
+});
+router15.get("/logs", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  const limit = Math.min(Number.parseInt(req.query.limit || "200", 10), 500);
+  const logs = await GateLog_default.find({}).sort({ timestamp: -1 }).limit(limit).populate("userId", "name registerId hostelBlock").populate("markedBy", "name registerId role").lean();
+  return res.json({ logs });
+});
+router15.get("/state/:userId", authMiddleware, requireRoles(["admin", "gatekeeper", "student"]), async (req, res) => {
+  const parsed = objectId.safeParse(req.params.userId);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Invalid user id" });
+  }
+  if (req.user.role?.toLowerCase() === "student" && req.user.id !== parsed.data) {
+    return res.status(403).json({ error: "Forbidden" });
+  }
+  const gateState = await getOrCreateGateState(parsed.data);
+  return res.json({ gateState });
+});
+router15.get("/passes/:gatePassId", authMiddleware, requireRoles(["admin", "gatekeeper", "student"]), async (req, res) => {
+  const gatePass = await GatePass_default.findOne({ gatePassId: req.params.gatePassId }).populate(
+    "userId",
+    "name registerId hostelBlock roomNumber"
+  );
+  if (!gatePass) {
+    return res.status(404).json({ error: "Gate pass not found" });
+  }
+  if (req.user.role?.toLowerCase() === "student" && gatePass.userId && resolvePassUserId(gatePass.userId) !== req.user.id) {
+    return res.status(403).json({ error: "Forbidden" });
+  }
+  return res.json({ gatePass });
+});
+router15.get("/passes/:gatePassId/qr-image", authMiddleware, async (req, res) => {
+  try {
+    const stage = req.query.stage || "EXIT";
+    if (stage !== "EXIT" && stage !== "CAMPUS_ENTRY" && stage !== "HOSTEL_ENTRY") {
+      return res.status(400).json({ error: "Invalid stage" });
+    }
+    const gatePass = await GatePass_default.findOne({ gatePassId: req.params.gatePassId });
+    if (!gatePass) {
+      return res.status(404).json({ error: "Gate pass not found" });
+    }
+    if (req.user.role?.toLowerCase() === "student" && resolvePassUserId(gatePass.userId) !== req.user.id) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+    if (gatePass.status !== "APPROVED" && gatePass.status !== "LATE") {
+      return res.status(409).json({ error: "QR only available for active passes" });
+    }
+    const tokenData = await createSignedGateQrToken({
+      userId: resolvePassUserId(gatePass.userId),
+      gatePassId: gatePass.gatePassId,
+      stage
+    });
+    const qrBuffer = await import_qrcode.default.toBuffer(tokenData.token, {
+      width: 300,
+      margin: 2,
+      errorCorrectionLevel: "M"
+    });
+    res.setHeader("Content-Type", "image/png");
+    res.setHeader("Cache-Control", "no-cache, no-store");
+    res.setHeader("X-Token-Expires-At", tokenData.expiresAt.toISOString());
+    res.setHeader("X-Token-TTL", String(tokenData.ttlSeconds));
+    return res.send(qrBuffer);
+  } catch (error) {
+    return res.status(500).json({ error: "Failed to generate QR image" });
+  }
+});
+router15.get("/passes/:gatePassId/pdf", authMiddleware, requireRoles(["admin", "gatekeeper", "student"]), async (req, res) => {
+  const stage = req.query.stage || "EXIT";
+  if (stage !== "EXIT" && stage !== "CAMPUS_ENTRY" && stage !== "HOSTEL_ENTRY") {
+    return res.status(400).json({ error: "Invalid stage" });
+  }
+  const gatePass = await GatePass_default.findOne({ gatePassId: req.params.gatePassId }).populate(
+    "userId",
+    "name registerId hostelBlock roomNumber"
+  );
+  if (!gatePass) {
+    return res.status(404).json({ error: "Gate pass not found" });
+  }
+  if (req.user.role?.toLowerCase() === "student" && gatePass.userId && resolvePassUserId(gatePass.userId) !== req.user.id) {
+    return res.status(403).json({ error: "Forbidden" });
+  }
+  if (gatePass.status !== "APPROVED" && gatePass.status !== "LATE") {
+    return res.status(409).json({ error: "PDF is available only for active gate passes" });
+  }
+  const tokenData = await createSignedGateQrToken({
+    userId: resolvePassUserId(gatePass.userId),
+    gatePassId: gatePass.gatePassId,
+    stage
+  });
+  const qrDataUrl = await import_qrcode.default.toDataURL(tokenData.token, {
+    margin: 1,
+    width: 220,
+    errorCorrectionLevel: "M"
+  });
+  const qrBase64 = qrDataUrl.split(",")[1];
+  const qrBuffer = Buffer.from(qrBase64, "base64");
+  const user = gatePass.userId;
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader("Content-Disposition", `attachment; filename=${gatePass.gatePassId}.pdf`);
+  const doc = new import_pdfkit.default({ size: "A4", margin: 50 });
+  doc.pipe(res);
+  doc.fontSize(18).text("HostelEase - College Gate Pass", { align: "center" });
+  doc.moveDown(0.3);
+  doc.fontSize(10).text("Digital Gate Pass (Invoice Style)", { align: "center" });
+  doc.moveDown(1.2);
+  doc.fontSize(12).text(`Gate Pass ID: ${gatePass.gatePassId}`);
+  doc.text(`Status: ${gatePass.status}`);
+  doc.text(`Category: ${gatePass.category}`);
+  doc.text(`Approved At: ${gatePass.approvalTimestamp ? gatePass.approvalTimestamp.toISOString() : "N/A"}`);
+  doc.moveDown();
+  doc.fontSize(13).text("Student Details", { underline: true });
+  doc.fontSize(11).text(`Name: ${user?.name || "N/A"}`);
+  doc.text(`Register ID: ${user?.registerId || "N/A"}`);
+  doc.text(`Hostel: ${user?.hostelBlock || "N/A"}`);
+  doc.text(`Room: ${user?.roomNumber || "N/A"}`);
+  doc.moveDown();
+  doc.fontSize(13).text("Pass Details", { underline: true });
+  doc.fontSize(11).text(`Reason: ${gatePass.reason}`);
+  doc.text(`Destination: ${gatePass.destination}`);
+  doc.text(`Expected Return Time: ${new Date(gatePass.expectedReturnTime).toISOString()}`);
+  doc.text(`Approved Return Time: ${gatePass.approvedReturnTime ? new Date(gatePass.approvedReturnTime).toISOString() : "N/A"}`);
+  doc.moveDown();
+  doc.fontSize(13).text("Approval Section", { underline: true });
+  doc.fontSize(11).text(`Approved By: ${gatePass.approvedBy ? gatePass.approvedBy.toString() : "N/A"}`);
+  doc.text(`Approval Timestamp: ${gatePass.approvalTimestamp ? new Date(gatePass.approvalTimestamp).toISOString() : "N/A"}`);
+  doc.moveDown();
+  doc.fontSize(13).text("Scannable QR Code", { underline: true });
+  doc.moveDown(0.3);
+  doc.fontSize(9).text("Show this QR to the gatekeeper. It contains a signed security token.", { lineGap: 2 });
+  doc.moveDown(0.5);
+  doc.image(qrBuffer, { fit: [160, 160], align: "center" });
+  doc.moveDown(0.5);
+  doc.fontSize(9).text(`Stage: ${stage === "EXIT" ? "Campus Exit" : stage === "CAMPUS_ENTRY" ? "Campus Entry" : "Hostel Entry"}`);
+  doc.text(`Token valid for: ${tokenData.ttlSeconds} seconds (expires: ${tokenData.expiresAt.toISOString()})`);
+  doc.moveDown();
+  doc.fontSize(13).text("Movement Tracking", { underline: true });
+  doc.fontSize(11).text(`Exit Marked At: ${gatePass.exitMarkedAt ? new Date(gatePass.exitMarkedAt).toISOString() : "Not yet"}`);
+  doc.text(`Entered Campus At: ${gatePass.enteredCampusAt ? new Date(gatePass.enteredCampusAt).toISOString() : "Not yet"}`);
+  doc.text(`Entered Hostel At: ${gatePass.enteredHostelAt ? new Date(gatePass.enteredHostelAt).toISOString() : "Not yet"}`);
+  doc.text(`Actual Return: ${gatePass.actualReturnTime ? new Date(gatePass.actualReturnTime).toISOString() : "Pending"}`);
+  doc.text(`Final Status: ${gatePass.finalStatus || gatePass.status}`);
+  doc.end();
+  return void 0;
+});
+var gate_default = router15;
+
+// server/routes/mealCount.ts
+var import_express16 = __toESM(require("express"));
+var import_zod2 = require("zod");
+
+// server/services/mealCountService.ts
+init_User();
+
+// server/services/mealSlots.ts
+var MEAL_SLOT_HOURS = {
+  ["BREAKFAST" /* BREAKFAST */]: { hour: 7, minute: 0 },
+  ["LUNCH" /* LUNCH */]: { hour: 12, minute: 30 },
+  ["DINNER" /* DINNER */]: { hour: 19, minute: 30 }
+};
+function getMealSlotDateTime(date, slot) {
+  const slotTime = MEAL_SLOT_HOURS[slot];
+  const slotDate = new Date(date);
+  slotDate.setHours(slotTime.hour, slotTime.minute, 0, 0);
+  return slotDate;
+}
+function startOfLocalDay(input) {
+  const value = new Date(input);
+  value.setHours(0, 0, 0, 0);
+  return value;
+}
+function endOfLocalDay(input) {
+  const value = new Date(input);
+  value.setHours(23, 59, 59, 999);
+  return value;
+}
+function addDays(input, days) {
+  const value = new Date(input);
+  value.setDate(value.getDate() + days);
+  return value;
+}
+function formatLocalIsoDate(input) {
+  const year = input.getFullYear();
+  const month = `${input.getMonth() + 1}`.padStart(2, "0");
+  const day = `${input.getDate()}`.padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+function isSameLocalDay(left, right) {
+  return left.getFullYear() === right.getFullYear() && left.getMonth() === right.getMonth() && left.getDate() === right.getDate();
+}
+
+// server/services/mealCountService.ts
+var ACTIVE_PASS_STATUSES = ["APPROVED", "LATE", "COMPLETED"];
+function getStudentEligibilityQuery() {
+  return {
+    role: "student",
+    $and: [
+      { $or: [{ isActive: true }, { isActive: { $exists: false } }] },
+      { $or: [{ suspended: { $ne: true } }, { suspended: { $exists: false } }] },
+      { $or: [{ archived: { $ne: true } }, { archived: { $exists: false } }] }
+    ]
+  };
+}
+function isOutsideState(state) {
+  return state === "OUTSIDE_CAMPUS";
+}
+function toObjectIdString(value) {
+  return value.toHexString();
+}
+function selectMostRelevantPass(slotTime, passes) {
+  const eligible = passes.filter((pass) => pass.createdAt <= slotTime).sort((left, right) => right.expectedReturnTime.getTime() - left.expectedReturnTime.getTime());
+  return eligible[0] || null;
+}
+function evaluateOutsideStudentAtSlot(slotTime, slot, pass) {
+  if (!pass) {
+    return { shouldCount: true, isLate: false };
+  }
+  if (pass.actualReturnTime && pass.actualReturnTime.getTime() < slotTime.getTime()) {
+    return { shouldCount: true, isLate: false };
+  }
+  if (slot === "DINNER" /* DINNER */ && pass.category === "OD" && isSameLocalDay(pass.expectedReturnTime, slotTime) && pass.expectedReturnTime.getTime() <= slotTime.getTime()) {
+    return { shouldCount: true, isLate: false };
+  }
+  if (pass.expectedReturnTime.getTime() > slotTime.getTime()) {
+    return { shouldCount: false, isLate: false };
+  }
+  if (!pass.actualReturnTime) {
+    return { shouldCount: false, isLate: true };
+  }
+  return { shouldCount: true, isLate: false };
+}
+async function getDataForDate(date) {
+  const dayStart = startOfLocalDay(date);
+  const dayEnd = endOfLocalDay(date);
+  const students = await User_default.find(getStudentEligibilityQuery()).select("_id").lean();
+  const studentIds = students.map((student) => student._id);
+  if (studentIds.length === 0) {
+    return {
+      students,
+      statesByUserId: /* @__PURE__ */ new Map(),
+      passesByUserId: /* @__PURE__ */ new Map()
+    };
+  }
+  const [states, passes] = await Promise.all([
+    StudentGateState_default.find({ userId: { $in: studentIds } }).select("userId currentState").lean(),
+    GatePass_default.find({
+      userId: { $in: studentIds },
+      status: { $in: ACTIVE_PASS_STATUSES },
+      createdAt: { $lte: addDays(dayEnd, 1) },
+      expectedReturnTime: { $gte: addDays(dayStart, -3) }
+    }).select("userId category status expectedReturnTime actualReturnTime createdAt updatedAt exitMarkedAt").lean()
+  ]);
+  const statesByUserId = /* @__PURE__ */ new Map();
+  for (const state of states) {
+    statesByUserId.set(toObjectIdString(state.userId), state);
+  }
+  const passesByUserId = /* @__PURE__ */ new Map();
+  for (const pass of passes) {
+    const key = toObjectIdString(pass.userId);
+    const existing = passesByUserId.get(key) || [];
+    existing.push(pass);
+    passesByUserId.set(key, existing);
+  }
+  return {
+    students,
+    statesByUserId,
+    passesByUserId
+  };
+}
+async function calculateMealCount(date, slot) {
+  const slotTime = getMealSlotDateTime(date, slot);
+  const { students, statesByUserId, passesByUserId } = await getDataForDate(date);
+  let count = 0;
+  const lateStudentIds = /* @__PURE__ */ new Set();
+  for (const student of students) {
+    const userId = toObjectIdString(student._id);
+    const state = statesByUserId.get(userId);
+    if (!isOutsideState(state?.currentState)) {
+      count += 1;
+      continue;
+    }
+    const userPasses = passesByUserId.get(userId) || [];
+    const relevantPass = selectMostRelevantPass(slotTime, userPasses);
+    const evaluation = evaluateOutsideStudentAtSlot(slotTime, slot, relevantPass);
+    if (evaluation.shouldCount) {
+      count += 1;
+    }
+    if (evaluation.isLate) {
+      lateStudentIds.add(userId);
+    }
+  }
+  return { count, lateStudentIds: Array.from(lateStudentIds) };
+}
+async function calculateDailyCounts(date) {
+  const day = startOfLocalDay(date);
+  const cacheKey = `meal:daily:${formatLocalIsoDate(day)}`;
+  const cached2 = readMealCountCache(cacheKey);
+  if (cached2) {
+    return cached2;
+  }
+  const [breakfastResult, lunchResult, dinnerResult, outsideNow, returningBeforeDinner] = await Promise.all([
+    calculateMealCount(day, "BREAKFAST" /* BREAKFAST */),
+    calculateMealCount(day, "LUNCH" /* LUNCH */),
+    calculateMealCount(day, "DINNER" /* DINNER */),
+    StudentGateState_default.countDocuments({ currentState: "OUTSIDE_CAMPUS" }),
+    GatePass_default.countDocuments({
+      status: { $in: ["APPROVED", "LATE"] },
+      expectedReturnTime: {
+        $gt: /* @__PURE__ */ new Date(),
+        $lte: getMealSlotDateTime(day, "DINNER" /* DINNER */)
+      }
+    })
+  ]);
+  const lateStudents = /* @__PURE__ */ new Set([
+    ...breakfastResult.lateStudentIds,
+    ...lunchResult.lateStudentIds,
+    ...dinnerResult.lateStudentIds
+  ]);
+  const result = {
+    date: formatLocalIsoDate(day),
+    breakfast: breakfastResult.count,
+    lunch: lunchResult.count,
+    dinner: dinnerResult.count,
+    lateStudents: lateStudents.size,
+    outsideNow,
+    returningBeforeDinner
+  };
+  writeMealCountCache(cacheKey, result);
+  return result;
+}
+async function calculateRangeCounts(start, end) {
+  const startDay = startOfLocalDay(start);
+  const endDay = startOfLocalDay(end);
+  const rangeKey = `meal:range:${formatLocalIsoDate(startDay)}:${formatLocalIsoDate(endDay)}`;
+  const cached2 = readMealCountCache(rangeKey);
+  if (cached2) {
+    return cached2;
+  }
+  const days = [];
+  for (let cursor = new Date(startDay); cursor.getTime() <= endDay.getTime(); cursor = addDays(cursor, 1)) {
+    const dayCount = await calculateDailyCounts(cursor);
+    days.push(dayCount);
+  }
+  const result = {
+    start: formatLocalIsoDate(startDay),
+    end: formatLocalIsoDate(endDay),
+    days
+  };
+  writeMealCountCache(rangeKey, result);
+  return result;
+}
+
+// server/routes/mealCount.ts
+var router16 = import_express16.default.Router();
+var dateQuerySchema = import_zod2.z.object({
+  date: import_zod2.z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+});
+var rangeQuerySchema = import_zod2.z.object({
+  start: import_zod2.z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  end: import_zod2.z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
+});
+function parseLocalDateInput(value) {
+  const [year, month, day] = value.split("-").map((token) => Number.parseInt(token, 10));
+  return new Date(year, month - 1, day, 0, 0, 0, 0);
+}
+router16.get("/daily", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  const parsed = dateQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.flatten() });
+  }
+  const targetDate = parseLocalDateInput(parsed.data.date);
+  if (Number.isNaN(targetDate.getTime())) {
+    return res.status(400).json({ error: "Invalid date query parameter" });
+  }
+  const result = await calculateDailyCounts(startOfLocalDay(targetDate));
+  return res.json(result);
+});
+router16.get("/range", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  const parsed = rangeQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.flatten() });
+  }
+  const startDate = parseLocalDateInput(parsed.data.start);
+  const endDate = parseLocalDateInput(parsed.data.end);
+  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
+    return res.status(400).json({ error: "Invalid date range parameters" });
+  }
+  if (startDate.getTime() > endDate.getTime()) {
+    return res.status(400).json({ error: "Start date must be less than or equal to end date" });
+  }
+  const daySpan = Math.floor((endDate.getTime() - startDate.getTime()) / (24 * 60 * 60 * 1e3));
+  if (daySpan > 31) {
+    return res.status(400).json({ error: "Range query supports up to 31 days" });
+  }
+  const result = await calculateRangeCounts(startDate, endDate);
+  return res.json(result);
+});
+var mealCount_default = router16;
+
+// server/routes/gateScanRecords.ts
+var import_express17 = __toESM(require("express"));
+var import_mongoose25 = __toESM(require("mongoose"));
+
+// server/models/GateScanRecord.ts
+var import_mongoose24 = __toESM(require("mongoose"));
+var GateScanRecordSchema = new import_mongoose24.Schema(
+  {
+    scannedBy: { type: import_mongoose24.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    studentUserId: { type: import_mongoose24.Schema.Types.ObjectId, ref: "User", index: true },
+    gatePassId: { type: String, trim: true, index: true },
+    stage: { type: String, enum: ["EXIT", "CAMPUS_ENTRY", "HOSTEL_ENTRY"], required: true, index: true },
+    result: { type: String, enum: ["SUCCESS", "FAILED"], required: true, index: true },
+    message: { type: String, trim: true, maxlength: 500 },
+    latitude: { type: Number },
+    longitude: { type: Number },
+    metadata: { type: import_mongoose24.Schema.Types.Mixed }
+  },
+  { timestamps: true }
+);
+GateScanRecordSchema.index({ createdAt: -1 });
+var GateScanRecord_default = import_mongoose24.default.models.GateScanRecord || import_mongoose24.default.model("GateScanRecord", GateScanRecordSchema);
+
+// server/routes/gateScanRecords.ts
+var router17 = import_express17.default.Router();
+router17.post("/", authMiddleware, requireRoles(["gatekeeper", "admin"]), async (req, res) => {
+  try {
+    const {
+      studentUserId,
+      gatePassId,
+      stage,
+      result,
+      message,
+      latitude,
+      longitude,
+      metadata
+    } = req.body || {};
+    if (!stage || !["EXIT", "CAMPUS_ENTRY", "HOSTEL_ENTRY"].includes(stage)) {
+      return res.status(400).json({ error: "Valid stage is required" });
+    }
+    if (!result || !["SUCCESS", "FAILED"].includes(result)) {
+      return res.status(400).json({ error: "Valid result is required" });
+    }
+    const record = await GateScanRecord_default.create({
+      scannedBy: req.user.id,
+      studentUserId: studentUserId && import_mongoose25.default.Types.ObjectId.isValid(studentUserId) ? studentUserId : void 0,
+      gatePassId,
+      stage,
+      result,
+      message,
+      latitude,
+      longitude,
+      metadata
+    });
+    return res.status(201).json({ success: true, record });
+  } catch (error) {
+    console.error("Failed to create gate scan record:", error);
+    return res.status(500).json({ error: "Failed to save gate scan record" });
+  }
+});
+router17.get("/", authMiddleware, requireRoles(["gatekeeper", "admin"]), async (req, res) => {
+  try {
+    const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit || "50"), 10), 1), 200);
+    const query = {};
+    if (req.user.role.toLowerCase() === "gatekeeper") {
+      query.scannedBy = req.user.id;
+    }
+    if (req.query.stage && ["EXIT", "CAMPUS_ENTRY", "HOSTEL_ENTRY"].includes(String(req.query.stage))) {
+      query.stage = req.query.stage;
+    }
+    if (req.query.result && ["SUCCESS", "FAILED"].includes(String(req.query.result))) {
+      query.result = req.query.result;
+    }
+    const records = await GateScanRecord_default.find(query).populate("scannedBy", "name registerId role gateNumber").populate("studentUserId", "name registerId hostelBlock roomNumber").sort({ createdAt: -1 }).limit(limit).lean();
+    return res.json({ success: true, records });
+  } catch (error) {
+    console.error("Failed to fetch gate scan records:", error);
+    return res.status(500).json({ error: "Failed to fetch gate scan records" });
+  }
+});
+var gateScanRecords_default = router17;
+
+// server/routes/attendanceLocationLogs.ts
+var import_express18 = __toESM(require("express"));
+
+// server/models/AttendanceLocationLog.ts
+var import_mongoose26 = __toESM(require("mongoose"));
+var AttendanceLocationLogSchema = new import_mongoose26.Schema(
+  {
+    userId: { type: import_mongoose26.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    hostelBlock: { type: String, required: true, trim: true, index: true },
+    latitude: { type: Number, required: true },
+    longitude: { type: Number, required: true },
+    isInside: { type: Boolean, required: true, index: true },
+    distance: { type: Number },
+    message: { type: String, trim: true, maxlength: 500 },
+    source: { type: String, trim: true, default: "mobile" }
+  },
+  { timestamps: true }
+);
+AttendanceLocationLogSchema.index({ createdAt: -1 });
+var AttendanceLocationLog_default = import_mongoose26.default.models.AttendanceLocationLog || import_mongoose26.default.model("AttendanceLocationLog", AttendanceLocationLogSchema);
+
+// server/routes/attendanceLocationLogs.ts
+init_User();
+var router18 = import_express18.default.Router();
+router18.post("/", authMiddleware, requireRoles(["student", "admin", "gatekeeper"]), async (req, res) => {
+  try {
+    const { latitude, longitude, isInside, distance, message, source } = req.body || {};
+    if (typeof latitude !== "number" || typeof longitude !== "number" || typeof isInside !== "boolean") {
+      return res.status(400).json({ error: "latitude, longitude and isInside are required" });
+    }
+    const user = await User_default.findById(req.user.id).select("hostelBlock").lean();
+    if (!user?.hostelBlock) {
+      return res.status(404).json({ error: "User hostel block not found" });
+    }
+    const log2 = await AttendanceLocationLog_default.create({
+      userId: req.user.id,
+      hostelBlock: user.hostelBlock,
+      latitude,
+      longitude,
+      isInside,
+      distance,
+      message,
+      source
+    });
+    return res.status(201).json({ success: true, log: log2 });
+  } catch (error) {
+    console.error("Failed to create attendance location log:", error);
+    return res.status(500).json({ error: "Failed to save attendance location log" });
+  }
+});
+router18.get("/my", authMiddleware, requireRoles(["student", "admin", "gatekeeper"]), async (req, res) => {
+  try {
+    const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit || "50"), 10), 1), 200);
+    const logs = await AttendanceLocationLog_default.find({ userId: req.user.id }).sort({ createdAt: -1 }).limit(limit).lean();
+    return res.json({ success: true, logs });
+  } catch (error) {
+    console.error("Failed to fetch own attendance location logs:", error);
+    return res.status(500).json({ error: "Failed to fetch location logs" });
+  }
+});
+router18.get("/", authMiddleware, requireRoles(["admin", "gatekeeper"]), async (req, res) => {
+  try {
+    const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit || "100"), 10), 1), 300);
+    const query = {};
+    if (req.query.hostelBlock) {
+      query.hostelBlock = String(req.query.hostelBlock).trim();
+    }
+    if (req.query.userId) {
+      query.userId = String(req.query.userId).trim();
+    }
+    if (req.query.isInside === "true") {
+      query.isInside = true;
+    } else if (req.query.isInside === "false") {
+      query.isInside = false;
+    }
+    const logs = await AttendanceLocationLog_default.find(query).populate("userId", "name registerId role hostelBlock roomNumber").sort({ createdAt: -1 }).limit(limit).lean();
+    return res.json({ success: true, logs });
+  } catch (error) {
+    console.error("Failed to fetch attendance location logs:", error);
+    return res.status(500).json({ error: "Failed to fetch location logs" });
+  }
+});
+var attendanceLocationLogs_default = router18;
+
+// server/routes/userFeedback.ts
+var import_express19 = __toESM(require("express"));
+
+// server/models/UserFeedback.ts
+var import_mongoose27 = __toESM(require("mongoose"));
+var UserFeedbackSchema = new import_mongoose27.Schema(
+  {
+    userId: { type: import_mongoose27.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    hostelBlock: { type: String, required: true, trim: true, index: true },
+    title: { type: String, required: true, trim: true, maxlength: 120 },
+    message: { type: String, required: true, trim: true, maxlength: 2e3 },
+    category: {
+      type: String,
+      enum: ["APP", "FOOD", "HOSTEL", "GATE", "OTHER"],
+      default: "OTHER",
+      index: true
+    },
+    status: {
+      type: String,
+      enum: ["OPEN", "IN_REVIEW", "RESOLVED", "REJECTED"],
+      default: "OPEN",
+      index: true
+    },
+    adminRemarks: { type: String, trim: true, maxlength: 1e3 }
+  },
+  { timestamps: true }
+);
+UserFeedbackSchema.index({ createdAt: -1 });
+var UserFeedback_default = import_mongoose27.default.models.UserFeedback || import_mongoose27.default.model("UserFeedback", UserFeedbackSchema);
+
+// server/routes/userFeedback.ts
+init_User();
+var router19 = import_express19.default.Router();
+router19.post("/", authMiddleware, requireRoles(["student", "admin", "gatekeeper"]), async (req, res) => {
+  try {
+    const { title, message, category } = req.body || {};
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ error: "title is required" });
+    }
+    if (!message || !String(message).trim()) {
+      return res.status(400).json({ error: "message is required" });
+    }
+    const user = await User_default.findById(req.user.id).select("hostelBlock").lean();
+    if (!user?.hostelBlock) {
+      return res.status(404).json({ error: "User hostel block not found" });
+    }
+    const normalizedCategory = String(category || "OTHER").toUpperCase();
+    const feedback = await UserFeedback_default.create({
+      userId: req.user.id,
+      hostelBlock: user.hostelBlock,
+      title: String(title).trim(),
+      message: String(message).trim(),
+      category: ["APP", "FOOD", "HOSTEL", "GATE", "OTHER"].includes(normalizedCategory) ? normalizedCategory : "OTHER"
+    });
+    return res.status(201).json({ success: true, feedback });
+  } catch (error) {
+    console.error("Failed to create feedback:", error);
+    return res.status(500).json({ error: "Failed to save feedback" });
+  }
+});
+router19.get("/my", authMiddleware, requireRoles(["student", "admin", "gatekeeper"]), async (req, res) => {
+  try {
+    const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit || "50"), 10), 1), 200);
+    const items = await UserFeedback_default.find({ userId: req.user.id }).sort({ createdAt: -1 }).limit(limit).lean();
+    return res.json({ success: true, feedback: items });
+  } catch (error) {
+    console.error("Failed to fetch own feedback:", error);
+    return res.status(500).json({ error: "Failed to fetch feedback" });
+  }
+});
+router19.get("/", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  try {
+    const limit = Math.min(Math.max(Number.parseInt(String(req.query.limit || "100"), 10), 1), 300);
+    const query = {};
+    if (req.query.status) {
+      const status = String(req.query.status).toUpperCase();
+      if (["OPEN", "IN_REVIEW", "RESOLVED", "REJECTED"].includes(status)) {
+        query.status = status;
+      }
+    }
+    if (req.query.category) {
+      const category = String(req.query.category).toUpperCase();
+      if (["APP", "FOOD", "HOSTEL", "GATE", "OTHER"].includes(category)) {
+        query.category = category;
+      }
+    }
+    if (req.query.hostelBlock) {
+      query.hostelBlock = String(req.query.hostelBlock).trim();
+    }
+    const items = await UserFeedback_default.find(query).populate("userId", "name registerId role hostelBlock roomNumber gateNumber").sort({ createdAt: -1 }).limit(limit).lean();
+    return res.json({ success: true, feedback: items });
+  } catch (error) {
+    console.error("Failed to fetch feedback list:", error);
+    return res.status(500).json({ error: "Failed to fetch feedback" });
+  }
+});
+router19.patch("/:id/status", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  try {
+    const { status, adminRemarks } = req.body || {};
+    const normalizedStatus = String(status || "").toUpperCase();
+    if (!["OPEN", "IN_REVIEW", "RESOLVED", "REJECTED"].includes(normalizedStatus)) {
+      return res.status(400).json({ error: "Valid status is required" });
+    }
+    const updated = await UserFeedback_default.findByIdAndUpdate(
+      req.params.id,
+      {
+        $set: {
+          status: normalizedStatus,
+          adminRemarks: typeof adminRemarks === "string" ? adminRemarks.trim() : void 0
+        }
+      },
+      { new: true }
+    ).populate("userId", "name registerId role hostelBlock roomNumber gateNumber");
+    if (!updated) {
+      return res.status(404).json({ error: "Feedback not found" });
+    }
+    return res.json({ success: true, feedback: updated });
+  } catch (error) {
+    console.error("Failed to update feedback status:", error);
+    return res.status(500).json({ error: "Failed to update feedback status" });
+  }
+});
+var userFeedback_default = router19;
+
+// server/routes/notifications.ts
+var import_express20 = __toESM(require("express"));
+var router20 = import_express20.default.Router();
+router20.get("/", authMiddleware, requireRoles(["admin", "student"]), async (req, res) => {
+  try {
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
+    const skip = (page - 1) * limit;
+    const filter = { recipientId: req.user.id };
+    if (req.query.type) {
+      filter.type = req.query.type;
+    }
+    if (req.query.unreadOnly === "true") {
+      filter.read = false;
+    }
+    const [notifications, total, unreadCount] = await Promise.all([
+      Notification_default.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).populate("studentId", "name registerId hostelBlock roomNumber").lean(),
+      Notification_default.countDocuments(filter),
+      Notification_default.countDocuments({ recipientId: req.user.id, read: false })
+    ]);
+    res.json({
+      notifications,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit)
+      },
+      unreadCount
+    });
+  } catch (error) {
+    console.error("[notifications] GET error:", error);
+    res.status(500).json({ error: "Failed to fetch notifications" });
+  }
+});
+router20.get("/unread-count", authMiddleware, requireRoles(["admin", "student"]), async (req, res) => {
+  try {
+    const count = await Notification_default.countDocuments({
+      recipientId: req.user.id,
+      read: false
+    });
+    res.json({ unreadCount: count });
+  } catch (error) {
+    res.status(500).json({ error: "Failed to get unread count" });
+  }
+});
+router20.patch("/:id/read", authMiddleware, requireRoles(["admin", "student"]), async (req, res) => {
+  try {
+    const notification = await Notification_default.findOneAndUpdate(
+      { _id: req.params.id, recipientId: req.user.id },
+      { $set: { read: true } },
+      { new: true }
+    );
+    if (!notification) {
+      return res.status(404).json({ error: "Notification not found" });
+    }
+    res.json({ success: true, notification });
+  } catch (error) {
+    res.status(500).json({ error: "Failed to mark notification as read" });
+  }
+});
+router20.patch("/mark-all-read", authMiddleware, requireRoles(["admin", "student"]), async (req, res) => {
+  try {
+    const result = await Notification_default.updateMany(
+      { recipientId: req.user.id, read: false },
+      { $set: { read: true } }
+    );
+    res.json({ success: true, modifiedCount: result.modifiedCount });
+  } catch (error) {
+    res.status(500).json({ error: "Failed to mark all as read" });
+  }
+});
+router20.delete("/:id", authMiddleware, requireRoles(["admin", "student"]), async (req, res) => {
+  try {
+    const result = await Notification_default.findOneAndDelete({
+      _id: req.params.id,
+      recipientId: req.user.id
+    });
+    if (!result) {
+      return res.status(404).json({ error: "Notification not found" });
+    }
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ error: "Failed to delete notification" });
+  }
+});
+router20.get("/late-students", authMiddleware, requireRoles(["admin"]), async (req, res) => {
+  try {
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
+    const skip = (page - 1) * limit;
+    const filter = {
+      recipientId: req.user.id,
+      type: "LATE_RETURN"
+    };
+    const [notifications, total] = await Promise.all([
+      Notification_default.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).populate("studentId", "name registerId hostelBlock roomNumber").lean(),
+      Notification_default.countDocuments(filter)
+    ]);
+    const now = /* @__PURE__ */ new Date();
+    const enriched = notifications.map((n) => ({
+      ...n,
+      details: {
+        ...n.details,
+        lateDurationMinutes: n.details?.expectedReturnTime ? Math.max(0, Math.round((now.getTime() - new Date(n.details.expectedReturnTime).getTime()) / 6e4)) : n.details?.lateDurationMinutes || 0
+      }
+    }));
+    res.json({
+      lateStudents: enriched,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit)
+      }
+    });
+  } catch (error) {
+    console.error("[notifications] late-students error:", error);
+    res.status(500).json({ error: "Failed to fetch late students" });
+  }
+});
+var notifications_default = router20;
+
+// server/services/gateCurfewMonitor.ts
+var intervalRef = null;
+var configCache = null;
+var configCacheAt = 0;
+async function getCurfewConfig() {
+  const now = Date.now();
+  if (configCache && now - configCacheAt < 6e4) {
+    return configCache;
+  }
+  const config = await CurfewConfig_default.findOne({ key: "default" }).select("curfewHour curfewMinute").lean();
+  configCache = {
+    curfewHour: config?.curfewHour ?? GATE_CAMPUS_CUTOFF_HOUR,
+    curfewMinute: config?.curfewMinute ?? GATE_CAMPUS_CUTOFF_MINUTE
+  };
+  configCacheAt = now;
+  return configCache;
+}
+function getCutoffDate(now, curfewHour, curfewMinute) {
+  const cutoff = new Date(now);
+  cutoff.setHours(curfewHour, curfewMinute, 0, 0);
+  return cutoff;
+}
+async function lockStateAndPass(userId, gatePassId, reason) {
+  const [gateState, gatePass] = await Promise.all([
+    StudentGateState_default.findOne({ userId }),
+    GatePass_default.findOne({ gatePassId, userId })
+  ]);
+  if (!gateState || !gatePass) {
+    return;
+  }
+  gateState.attendanceLocked = true;
+  await gateState.save();
+  if (gatePass.status === "APPROVED") {
+    gatePass.status = "LATE";
+    gatePass.finalStatus = "LATE";
+    await gatePass.save();
+  }
+  await GateLog_default.create({
+    userId,
+    gatePassId,
+    type: "SYSTEM_ACTION",
+    timestamp: /* @__PURE__ */ new Date(),
+    metadata: {
+      action: "CURFEW_LOCK",
+      reason
+    }
+  });
+  console.warn(`\u{1F6A8} Curfew lock: user=${userId}, gatePassId=${gatePassId}, reason=${reason}`);
+}
+async function runCurfewMonitorCycle() {
+  const now = /* @__PURE__ */ new Date();
+  const config = await getCurfewConfig();
+  const cutoff = getCutoffDate(now, config.curfewHour, config.curfewMinute);
+  const outsideLateStates = await StudentGateState_default.find({
+    currentState: "OUTSIDE_CAMPUS"
+  });
+  for (const state of outsideLateStates) {
+    const activePass = await GatePass_default.findOne({
+      userId: state.userId,
+      status: { $in: ["APPROVED", "LATE"] },
+      expectedReturnTime: { $lt: now }
+    }).sort({ expectedReturnTime: -1 });
+    if (activePass) {
+      await lockStateAndPass(state.userId.toString(), activePass.gatePassId, "OUTSIDE_CAMPUS_AFTER_EXPECTED_RETURN");
+    }
+  }
+  if (now >= cutoff) {
+    const insideCampusStates = await StudentGateState_default.find({ currentState: "INSIDE_CAMPUS" });
+    for (const state of insideCampusStates) {
+      const activePass = await GatePass_default.findOne({
+        userId: state.userId,
+        status: { $in: ["APPROVED", "LATE"] }
+      }).sort({ expectedReturnTime: -1 });
+      if (activePass && !activePass.enteredHostelAt) {
+        await lockStateAndPass(state.userId.toString(), activePass.gatePassId, "INSIDE_CAMPUS_AFTER_CURFEW_WITHOUT_HOSTEL_ENTRY");
+      }
+    }
+  }
+}
+function startCurfewMonitor() {
+  if (intervalRef) {
+    return;
+  }
+  const runner = async () => {
+    try {
+      await runCurfewMonitorCycle();
+    } catch (error) {
+      console.error("Curfew monitor cycle failed:", error);
+    }
+  };
+  intervalRef = setInterval(runner, GATE_CURFEW_CHECK_INTERVAL_MS);
+  void runner();
+  console.log(`\u2705 Curfew monitor started (interval ${GATE_CURFEW_CHECK_INTERVAL_MS}ms)`);
+}
+
+// server/services/lateCheckService.ts
+init_User();
+var LATE_CHECK_INTERVAL_MS = 60 * 1e3;
+var intervalRef2 = null;
+function minutesBetween(from, to) {
+  return Math.max(0, Math.round((to.getTime() - from.getTime()) / 6e4));
+}
+async function runLateCheckCycle() {
+  const now = /* @__PURE__ */ new Date();
+  const latePasses = await GatePass_default.find({
+    status: { $in: ["APPROVED", "LATE"] },
+    enteredHostelAt: null,
+    expectedReturnTime: { $lt: now }
+  }).populate("userId", "name registerId hostelBlock roomNumber");
+  let created = 0;
+  for (const pass of latePasses) {
+    try {
+      const student = pass.userId;
+      if (!student || !student.hostelBlock) {
+        continue;
+      }
+      if (pass.status === "APPROVED") {
+        pass.status = "LATE";
+        pass.finalStatus = "LATE";
+        await pass.save();
+      }
+      const admins = await User_default.find({
+        role: { $regex: /^admin$/i },
+        hostelBlock: student.hostelBlock
+      }).select("_id").lean();
+      if (admins.length === 0) {
+        continue;
+      }
+      const lateDuration = minutesBetween(pass.expectedReturnTime, now);
+      for (const admin of admins) {
+        try {
+          await Notification_default.create({
+            recipientId: admin._id,
+            studentId: student._id,
+            gatePassId: pass.gatePassId,
+            type: "LATE_RETURN",
+            title: `Late Return: ${student.name}`,
+            message: `${student.name} (${student.registerId}) has not returned. Expected by ${pass.expectedReturnTime.toLocaleString()}. Late by ${lateDuration} minute(s).`,
+            details: {
+              studentName: student.name,
+              registerId: student.registerId,
+              hostelBlock: student.hostelBlock,
+              roomNumber: student.roomNumber,
+              exitTime: pass.exitMarkedAt || void 0,
+              entryTime: void 0,
+              expectedReturnTime: pass.expectedReturnTime,
+              lateDurationMinutes: lateDuration,
+              destination: pass.destination
+            },
+            read: false
+          });
+          created++;
+        } catch (err) {
+          if (err?.code === 11e3) {
+            await Notification_default.updateOne(
+              { gatePassId: pass.gatePassId, type: "LATE_RETURN", recipientId: admin._id },
+              {
+                $set: {
+                  message: `${student.name} (${student.registerId}) has not returned. Expected by ${pass.expectedReturnTime.toLocaleString()}. Late by ${lateDuration} minute(s).`,
+                  "details.lateDurationMinutes": lateDuration
+                }
+              }
+            );
+          } else {
+            console.error(`[late-check] Failed to create notification for pass ${pass.gatePassId}:`, err);
+          }
+        }
+      }
+    } catch (err) {
+      console.error(`[late-check] Error processing pass ${pass.gatePassId}:`, err);
+    }
+  }
+  if (created > 0) {
+    console.log(`\u{1F514} Late-check: created ${created} new notification(s)`);
+  }
+  return created;
+}
+function startLateCheckMonitor() {
+  if (intervalRef2) {
+    return;
+  }
+  const runner = async () => {
+    try {
+      await runLateCheckCycle();
+    } catch (error) {
+      console.error("[late-check] Cycle failed:", error);
+    }
+  };
+  intervalRef2 = setInterval(runner, LATE_CHECK_INTERVAL_MS);
+  void runner();
+  console.log(`\u2705 Late-check monitor started (interval ${LATE_CHECK_INTERVAL_MS}ms)`);
+}
+
 // server/routes.ts
 async function registerRoutes(app2) {
   await db_default();
+  for (let gateNumber = 1; gateNumber <= 11; gateNumber++) {
+    const envCode = process.env[`GATE_${gateNumber}_CODE`];
+    const fallbackCode = `gate-${gateNumber}-code`;
+    const gateCode = envCode && envCode.trim() ? envCode.trim() : fallbackCode;
+    await GateConfig_default.updateOne(
+      { gateNumber },
+      { $setOnInsert: { gateNumber, gateCode, assigned: false } },
+      { upsert: true }
+    );
+  }
   try {
     console.log("\u{1F680} Initializing face recognition models...");
     await loadModels();
@@ -3255,6 +5771,14 @@ async function registerRoutes(app2) {
   app2.use("/api/meal-ratings", mealRatings_default);
   app2.use("/api/food-polls", foodPoll_default);
   app2.use("/api/stats", stats_default);
+  app2.use("/api/gate", gate_default);
+  app2.use("/api/meal-count", mealCount_default);
+  app2.use("/api/gate-scan-records", gateScanRecords_default);
+  app2.use("/api/attendance-location-logs", attendanceLocationLogs_default);
+  app2.use("/api/user-feedback", userFeedback_default);
+  app2.use("/api/notifications", notifications_default);
+  startCurfewMonitor();
+  startLateCheckMonitor();
   app2.get("/api/health", (_req, res) => {
     res.json({
       success: true,
@@ -3317,7 +5841,7 @@ function logEnvironmentConfig(config) {
 
 // server/middleware/security.ts
 var import_helmet = __toESM(require("helmet"));
-var import_express_rate_limit = __toESM(require("express-rate-limit"));
+var import_express_rate_limit2 = __toESM(require("express-rate-limit"));
 var import_morgan = __toESM(require("morgan"));
 function setupHelmet(app2) {
   app2.use(
@@ -3339,7 +5863,7 @@ function setupHelmet(app2) {
   );
 }
 function setupRateLimiter(app2) {
-  const limiter = (0, import_express_rate_limit.default)({
+  const limiter = (0, import_express_rate_limit2.default)({
     windowMs: 15 * 60 * 1e3,
     // 15 minutes
     max: 100,
@@ -3353,7 +5877,7 @@ function setupRateLimiter(app2) {
     legacyHeaders: false,
     // Disable `X-RateLimit-*` headers
     skip: (req) => {
-      return !req.path.startsWith("/api");
+      return !req.path.startsWith("/api") || req.method === "OPTIONS";
     }
   });
   app2.use(limiter);
@@ -3449,7 +5973,7 @@ function setupAllSecurityMiddleware(app2) {
 }
 
 // server/index.ts
-var app = (0, import_express15.default)();
+var app = (0, import_express21.default)();
 var log = console.log;
 var envConfig;
 try {
@@ -3461,9 +5985,26 @@ try {
   process.exit(1);
 }
 function setupCors(app2) {
+  const configuredOrigins = (process.env.CORS_ORIGINS || "").split(",").map((value) => value.trim()).filter(Boolean);
+  const allowedOrigins = /* @__PURE__ */ new Set([
+    APP_ORIGIN,
+    "http://localhost:8081",
+    "http://127.0.0.1:8081",
+    "http://localhost:19006",
+    "http://127.0.0.1:19006",
+    ...configuredOrigins
+  ]);
+  const isAllowedOrigin = (origin) => {
+    if (allowedOrigins.has(origin)) return true;
+    if (!isProduction) {
+      return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+    }
+    return false;
+  };
   app2.use((req, res, next) => {
     const origin = req.headers.origin;
-    if (origin) {
+    const isAllowed = !!origin && isAllowedOrigin(origin);
+    if (isAllowed) {
       res.setHeader("Access-Control-Allow-Origin", origin);
     }
     res.setHeader("Vary", "Origin");
@@ -3471,12 +6012,17 @@ function setupCors(app2) {
       "Access-Control-Allow-Methods",
       "GET, POST, PUT, PATCH, DELETE, OPTIONS"
     );
+    const requestedHeaders = req.headers["access-control-request-headers"];
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Content-Type, Authorization"
+      typeof requestedHeaders === "string" ? requestedHeaders : "Content-Type, Authorization"
     );
     res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Access-Control-Max-Age", "86400");
     if (req.method === "OPTIONS") {
+      if (origin && !isAllowed) {
+        return res.status(403).json({ error: "Origin not allowed by CORS" });
+      }
       return res.sendStatus(204);
     }
     next();
@@ -3484,7 +6030,7 @@ function setupCors(app2) {
 }
 function setupBodyParsing(app2) {
   app2.use(
-    import_express15.default.json({
+    import_express21.default.json({
       limit: "20mb",
       // Support base64 photo uploads (10MB image ~= 13MB base64)
       verify: (req, _res, buf) => {
@@ -3492,7 +6038,7 @@ function setupBodyParsing(app2) {
       }
     })
   );
-  app2.use(import_express15.default.urlencoded({ limit: "20mb", extended: false }));
+  app2.use(import_express21.default.urlencoded({ limit: "20mb", extended: false }));
 }
 function setupRequestLogging(app2) {
   app2.use((req, res, next) => {
@@ -3584,9 +6130,9 @@ function configureExpoAndLanding(app2) {
     }
     next();
   });
-  app2.use("/assets", import_express15.default.static(path3.resolve(process.cwd(), "assets")));
-  app2.use(import_express15.default.static(path3.resolve(process.cwd(), "static-build")));
-  app2.use("/images", import_express15.default.static(path3.join(__dirname, "public", "menu")));
+  app2.use("/assets", import_express21.default.static(path3.resolve(process.cwd(), "assets")));
+  app2.use(import_express21.default.static(path3.resolve(process.cwd(), "static-build")));
+  app2.use("/images", import_express21.default.static(path3.join(__dirname, "public", "menu")));
 }
 function setupErrorHandler(app2) {
   app2.use(setupErrorLogging());
@@ -3599,9 +6145,9 @@ async function gracefulShutdown(signal) {
     server.close(async () => {
       console.log("\u2705 Server closed");
       try {
-        const mongoose14 = require("mongoose");
-        if (mongoose14.connection.readyState === 1) {
-          await mongoose14.connection.close();
+        const mongoose28 = require("mongoose");
+        if (mongoose28.connection.readyState === 1) {
+          await mongoose28.connection.close();
           console.log("\u2705 MongoDB connection closed");
         }
       } catch (error) {
@@ -3621,8 +6167,8 @@ async function gracefulShutdown(signal) {
 process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
 process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 (async () => {
-  setupAllSecurityMiddleware(app);
   setupCors(app);
+  setupAllSecurityMiddleware(app);
   setupBodyParsing(app);
   setupRequestLogging(app);
   configureExpoAndLanding(app);

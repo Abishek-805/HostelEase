@@ -1,5 +1,5 @@
 import React from "react";
-import { AppState } from "react-native";
+import { AppState, Platform } from "react-native";
 import {
   MutationCache,
   QueryCache,
@@ -15,19 +15,17 @@ import { captureException } from "@/lib/monitoring";
 // Callback for when token expires
 let onTokenExpired: (() => void) | null = null;
 
-if (typeof window !== "undefined") {
+if (Platform.OS === "web") {
   onlineManager.setEventListener((setOnline) => {
-    const onOnline = () => {
-      setOnline(true);
-    };
-    const onOffline = () => {
-      setOnline(false);
-    };
-    window.addEventListener("online", onOnline);
-    window.addEventListener("offline", onOffline);
+    const onOnline = () => setOnline(true);
+    const onOffline = () => setOnline(false);
+    // In some non-browser environments window may exist but not have
+    // addEventListener — guard with optional chaining to avoid runtime errors.
+    window.addEventListener?.("online", onOnline);
+    window.addEventListener?.("offline", onOffline);
     return () => {
-      window.removeEventListener("online", onOnline);
-      window.removeEventListener("offline", onOffline);
+      window.removeEventListener?.("online", onOnline);
+      window.removeEventListener?.("offline", onOffline);
     };
   });
 } else {
@@ -60,7 +58,7 @@ function parseHttpStatus(error: unknown): number | null {
 }
 
 function shouldRetryHttpStatus(status: number): boolean {
-  if (status === 429) return true;
+  if (status === 429) return false;
   if (status >= 500) return true;
   if ([400, 401, 403, 404, 409, 410, 422].includes(status)) return false;
   return false;

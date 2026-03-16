@@ -199,3 +199,10 @@ Expected behavior:
 - Returns `200` when server is up.
 - If critical env vars are missing, service fails during startup and Render marks it unhealthy.
 
+
+
+t1 backend 
+npm run server:dev	
+
+t2 frontend
+npm run dev

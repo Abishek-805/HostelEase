@@ -100,7 +100,7 @@ router.get('/:roomNumber/:hostelBlock', authMiddleware, async (req: any, res) =>
   try {
     const { roomNumber, hostelBlock } = req.params;
 
-    if (req.user.hostelBlock?.trim().toLowerCase() !== hostelBlock?.trim().toLowerCase() && req.user.role !== 'admin') {
+    if (req.user.hostelBlock?.trim().toLowerCase() !== hostelBlock?.trim().toLowerCase() && req.user.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Unauthorized access to this block' });
     }
 
@@ -125,7 +125,7 @@ router.get('/:roomNumber/:hostelBlock', authMiddleware, async (req: any, res) =>
 // Create room (Admin Only - Auto Block)
 router.post('/', authMiddleware, async (req: any, res) => {
   try {
-    if (req.user.role !== 'admin') {
+    if (req.user.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 
@@ -163,7 +163,7 @@ router.post('/', authMiddleware, async (req: any, res) => {
 // Update room
 router.put('/:id', authMiddleware, async (req: any, res) => {
   try {
-    if (req.user.role !== 'admin') {
+    if (req.user.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 
@@ -189,7 +189,7 @@ router.put('/:id', authMiddleware, async (req: any, res) => {
 // Delete room
 router.delete('/:id', authMiddleware, async (req: any, res) => {
   try {
-    if (req.user.role !== 'admin') {
+    if (req.user.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 
@@ -253,7 +253,7 @@ router.get('/suggest/:hostelBlock', authMiddleware, async (req: any, res) => {
 // Swap students between rooms
 router.post('/swap', authMiddleware, async (req: any, res) => {
   try {
-    if (req.user.role !== 'admin') {
+    if (req.user.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 

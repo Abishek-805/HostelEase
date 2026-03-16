@@ -514,9 +514,16 @@ export default function AttendanceScreen() {
       }
 
       console.log(`📍 selectedHostel changed to: "${selectedHostel}", triggering check...`);
-      const status = await checkLocation();
-      if (isActive && status) {
-        setLocationStatus(status);
+      try {
+        const status = await checkLocation();
+        if (isActive && status) {
+          setLocationStatus(status);
+        }
+      } catch (err: any) {
+        // Capture and log full error stack to help diagnose runtime "dismiss" issues
+        console.error("checkLocation threw an error:", err instanceof Error ? err.message : err, err?.stack || err);
+        // Surface a generic user-friendly message but keep app running
+        setLocationStatus({ valid: false, message: "Location check failed. See console for details." });
       }
     })();
 

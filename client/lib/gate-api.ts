@@ -9,6 +9,7 @@ const HEALTH_CACHE_MS = 30_000;
 
 let lastHealthCheckAt = 0;
 let lastHealthStatus = false;
+let inflightHealthCheck: Promise<void> | null = null;
 
 function isGateRouteUnavailable(response: Response, payload?: unknown): boolean {
   if (response.status !== 404) {
@@ -52,29 +53,37 @@ function extractErrorMessage(payload: unknown): string | null {
 
 export async function ensureGateApiAvailable(force = false): Promise<void> {
   const now = Date.now();
-  if (!force && now - lastHealthCheckAt < HEALTH_CACHE_MS) {
-    if (!lastHealthStatus) {
-      throw new Error(GATE_NOT_DEPLOYED_MESSAGE);
-    }
+  if (!force && now - lastHealthCheckAt < HEALTH_CACHE_MS && lastHealthStatus) {
     return;
   }
 
-  lastHealthCheckAt = now;
-
-  try {
-    const response = await apiRequest("GET", "/gate/health");
-    if (!response.ok) {
-      lastHealthStatus = false;
-      throw new Error(response.status === 404 ? GATE_NOT_DEPLOYED_MESSAGE : GATE_SERVICE_UNAVAILABLE_MESSAGE);
-    }
-    lastHealthStatus = true;
-  } catch (error) {
-    lastHealthStatus = false;
-    if (error instanceof Error) {
-      throw error;
-    }
-    throw new Error(GATE_SERVICE_UNAVAILABLE_MESSAGE);
+  // If a health check is already in-flight, reuse it instead of firing a new one
+  if (inflightHealthCheck) {
+    return inflightHealthCheck;
   }
+
+  const doCheck = async () => {
+    lastHealthCheckAt = Date.now();
+    try {
+      const response = await apiRequest("GET", "/gate/health");
+      if (!response.ok) {
+        lastHealthStatus = false;
+        throw new Error(response.status === 404 ? GATE_NOT_DEPLOYED_MESSAGE : GATE_SERVICE_UNAVAILABLE_MESSAGE);
+      }
+      lastHealthStatus = true;
+    } catch (error) {
+      lastHealthStatus = false;
+      if (error instanceof Error) {
+        throw error;
+      }
+      throw new Error(GATE_SERVICE_UNAVAILABLE_MESSAGE);
+    } finally {
+      inflightHealthCheck = null;
+    }
+  };
+
+  inflightHealthCheck = doCheck();
+  return inflightHealthCheck;
 }
 
 export async function gateApiRequest(method: HttpMethod, path: string, body?: unknown): Promise<Response> {

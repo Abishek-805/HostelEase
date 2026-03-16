@@ -18,7 +18,7 @@ router.get('/', authMiddleware, async (req: any, res) => {
     const User = (await import('../models/User')).default;
     const admin = await User.findById(req.user.id);
 
-    if (!admin || admin.role !== 'admin') {
+    if (!admin || admin.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 
@@ -42,7 +42,7 @@ router.get('/user/:userId', authMiddleware, async (req: any, res) => {
   try {
     // Security: Only own data or admin of same block
     if (req.params.userId !== req.user.id) {
-      if (req.user.role !== 'admin') return res.status(403).json({ error: 'Unauthorized' });
+      if (req.user.role?.toLowerCase() !== 'admin') return res.status(403).json({ error: 'Unauthorized' });
 
       const targetUser = await User.findById(req.params.userId);
       if (!targetUser || targetUser.hostelBlock !== req.user.hostelBlock) {
@@ -64,7 +64,7 @@ router.get('/check/:userId/:date', authMiddleware, async (req: any, res) => {
 
     // Security: Only own check allowed (or admin)
     if (userId !== req.user.id) {
-      if (req.user.role !== 'admin') return res.status(403).json({ error: 'Unauthorized' });
+      if (req.user.role?.toLowerCase() !== 'admin') return res.status(403).json({ error: 'Unauthorized' });
 
       const targetUser = await User.findById(userId);
       if (!targetUser || targetUser.hostelBlock !== req.user.hostelBlock) {
@@ -101,7 +101,7 @@ router.get('/check/:userId/:date', authMiddleware, async (req: any, res) => {
 router.get('/date/:date', authMiddleware, async (req: any, res) => {
   try {
     const admin = await User.findById(req.user.id);
-    if (!admin || admin.role !== 'admin') {
+    if (!admin || admin.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 
@@ -179,7 +179,7 @@ router.get("/today", authMiddleware, async (req: any, res) => {
     const User = (await import('../models/User')).default;
     const admin = await User.findById(req.user.id);
 
-    if (!admin || admin.role !== 'admin') {
+    if (!admin || admin.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 
@@ -499,7 +499,7 @@ router.put('/:id', authMiddleware, async (req: any, res) => {
     const User = (await import('../models/User')).default;
     const admin = await User.findById(req.user.id);
 
-    if (!admin || admin.role !== 'admin') {
+    if (!admin || admin.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 
@@ -537,7 +537,7 @@ router.delete('/today/:userId', authMiddleware, async (req: any, res) => {
     if (!targetUser) return res.status(404).json({ error: 'User not found' });
 
     if (userId !== req.user.id) {
-      if (req.user.role !== 'admin' || req.user.hostelBlock !== targetUser.hostelBlock) {
+      if (req.user.role?.toLowerCase() !== 'admin' || req.user.hostelBlock !== targetUser.hostelBlock) {
         return res.status(403).json({ error: 'Unauthorized to delete attendance' });
       }
     }
@@ -625,7 +625,7 @@ router.get('/export-excel', authMiddleware, async (req: any, res) => {
     const User = (await import('../models/User')).default;
     const admin = await User.findById(req.user.id);
 
-    if (!admin || admin.role !== 'admin') {
+    if (!admin || admin.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 

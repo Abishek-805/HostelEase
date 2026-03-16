@@ -20,7 +20,12 @@ import mealRatingRoutes from "./routes/mealRatings";
 import foodPollRoutes from "./routes/foodPoll";
 import gateRoutes from "./routes/gate";
 import mealCountRoutes from "./routes/mealCount";
+import gateScanRecordsRoutes from "./routes/gateScanRecords";
+import attendanceLocationLogsRoutes from "./routes/attendanceLocationLogs";
+import userFeedbackRoutes from "./routes/userFeedback";
+import notificationRoutes from "./routes/notifications";
 import { startCurfewMonitor } from "./services/gateCurfewMonitor";
+import { startLateCheckMonitor } from "./services/lateCheckService";
 import GateConfig from "./models/GateConfig";
 
 export async function registerRoutes(app: Express): Promise<Server> {
@@ -67,8 +72,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.use("/api/stats", statsRoutes);
   app.use('/api/gate', gateRoutes);
   app.use('/api/meal-count', mealCountRoutes);
+  app.use('/api/gate-scan-records', gateScanRecordsRoutes);
+  app.use('/api/attendance-location-logs', attendanceLocationLogsRoutes);
+  app.use('/api/user-feedback', userFeedbackRoutes);
+  app.use('/api/notifications', notificationRoutes);
 
   startCurfewMonitor();
+  startLateCheckMonitor();
 
   app.get("/api/health", (_req, res) => {
   res.json({

@@ -20,6 +20,7 @@ const Stack = createNativeStackNavigator<RootStackParamList>();
 export default function RootStackNavigator() {
   const screenOptions = useScreenOptions();
   const { isAuthenticated, user } = useAuth();
+  const normalizedRole = user?.role?.toLowerCase();
 
   return (
     <Stack.Navigator screenOptions={screenOptions}>
@@ -29,13 +30,13 @@ export default function RootStackNavigator() {
           component={AuthScreen}
           options={{ headerShown: false }}
         />
-      ) : user?.role === "admin" ? (
+      ) : normalizedRole === "admin" ? (
         <Stack.Screen
           name="AdminMain"
           component={AdminTabNavigator}
           options={{ headerShown: false }}
         />
-      ) : user?.role === "gatekeeper" ? (
+      ) : normalizedRole === "gatekeeper" ? (
         <Stack.Screen
           name="GatekeeperMain"
           component={GatekeeperTabNavigator}

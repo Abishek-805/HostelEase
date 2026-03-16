@@ -11,7 +11,7 @@ router.get('/', authMiddleware, async (req: any, res) => {
     // Fetch latest user data to ensure valid hostelBlock
     const admin = await User.findById(req.user.id);
 
-    if (!admin || admin.role !== 'admin') {
+    if (!admin || admin.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 
@@ -34,7 +34,7 @@ router.get('/user/:userId', authMiddleware, async (req: any, res) => {
   try {
     // Security check: Only own data or admin of same block
     if (req.params.userId !== req.user.id) {
-      if (req.user.role !== 'admin') {
+      if (req.user.role?.toLowerCase() !== 'admin') {
         return res.status(403).json({ error: 'Unauthorized' });
       }
 
@@ -93,7 +93,7 @@ router.patch('/:id/status', authMiddleware, async (req: any, res) => {
 
     // Verify admin and their block
     const admin = await User.findById(req.user.id);
-    if (!admin || admin.role !== 'admin') {
+    if (!admin || admin.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 

@@ -15,6 +15,7 @@ import MenuScreen from "@/screens/student/MenuScreen";
 import AttendanceScreen from "@/screens/student/AttendanceScreen";
 import StudentGateScreen from "@/screens/student/StudentGateScreen";
 import StudentProfileScreen from "@/screens/student/StudentProfileScreen";
+import StudentNotificationsScreen from "@/screens/student/StudentNotificationsScreen";
 import AnnouncementsScreen from "@/screens/student/AnnouncementsScreen";
 import ComplaintsScreen from "@/screens/student/ComplaintsScreen";
 import RoomDetailsScreen from "@/screens/student/RoomDetailsScreen";
@@ -30,6 +31,7 @@ export type StudentTabParamList = {
 
 export type StudentStackParamList = {
   Dashboard: undefined;
+  StudentNotifications: undefined;
   Announcements: undefined;
   Complaints: undefined;
   Menu: undefined;
@@ -71,6 +73,14 @@ function HomeStack() {
         name="Dashboard"
         component={StudentDashboardScreen}
         options={{ headerShown: false }}
+      />
+      <Stack.Screen
+        name="StudentNotifications"
+        component={StudentNotificationsScreen}
+        options={{
+          headerTitle: "Gate Notifications",
+          headerLeft: (props) => <BackToHomeButton {...props} />
+        }}
       />
       <Stack.Screen
         name="Announcements"

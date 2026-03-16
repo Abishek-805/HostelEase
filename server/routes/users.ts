@@ -18,7 +18,7 @@ function buildCaseInsensitiveRegex(value: string): RegExp {
 // Get all users (Admin view - Scoped by Block)
 router.get('/', authMiddleware, async (req: any, res) => {
   try {
-    if (req.user.role !== 'admin') {
+    if (req.user.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 
@@ -40,7 +40,7 @@ router.get('/roommates/:roomNumber/:hostelBlock', authMiddleware, async (req: an
     const { roomNumber, hostelBlock } = req.params;
 
     // Security check: Use case-insensitive comparison for block
-    if (req.user.hostelBlock?.trim().toLowerCase() !== hostelBlock?.trim().toLowerCase() && req.user.role !== 'admin') {
+    if (req.user.hostelBlock?.trim().toLowerCase() !== hostelBlock?.trim().toLowerCase() && req.user.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Unauthorized access to this block' });
     }
 
@@ -67,7 +67,7 @@ router.get('/:id', authMiddleware, async (req: any, res) => {
 
     // Authz check
     const isSelf = req.user.id === user.id;
-    const isAdminOfBlock = req.user.role === 'admin' && req.user.hostelBlock === user.hostelBlock;
+    const isAdminOfBlock = req.user.role?.toLowerCase() === 'admin' && req.user.hostelBlock === user.hostelBlock;
 
     if (!isSelf && !isAdminOfBlock) {
       return res.status(403).json({ error: 'Unauthorized' });
@@ -89,7 +89,7 @@ router.put('/:id', authMiddleware, async (req: any, res) => {
 
     // Authz check
     const isSelf = req.user.id.toString() === userToUpdate._id.toString();
-    const isAdminOfBlock = req.user.role === 'admin' && req.user.hostelBlock === userToUpdate.hostelBlock;
+    const isAdminOfBlock = req.user.role?.toLowerCase() === 'admin' && req.user.hostelBlock === userToUpdate.hostelBlock;
 
     console.log(`Update Attempt for ${userToUpdate.name}: isSelf=${isSelf}, isAdmin=${isAdminOfBlock}`);
 
@@ -105,7 +105,7 @@ router.put('/:id', authMiddleware, async (req: any, res) => {
 
     // Admins cannot change the hostelBlock of a student to another block.
     // They can only manage rooms within the student's (and their own) block.
-    if (hostelBlock !== undefined && (req.user.role !== 'admin' || hostelBlock === userToUpdate.hostelBlock)) {
+    if (hostelBlock !== undefined && (req.user.role?.toLowerCase() !== 'admin' || hostelBlock === userToUpdate.hostelBlock)) {
       updateFields.hostelBlock = hostelBlock;
     }
     if (profileImage !== undefined) {
@@ -151,7 +151,7 @@ router.put('/:id', authMiddleware, async (req: any, res) => {
 // Delete user (Admin of same block)
 router.delete('/:id', authMiddleware, async (req: any, res) => {
   try {
-    if (req.user.role !== 'admin') {
+    if (req.user.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 

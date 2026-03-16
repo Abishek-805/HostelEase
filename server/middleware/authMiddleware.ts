@@ -38,7 +38,7 @@ const authMiddleware = async (
 
     req.user = {
       id: user._id.toString(),
-      role: user.role,
+      role: user.role?.toLowerCase() as "student" | "admin" | "gatekeeper",
       hostelBlock: user.hostelBlock,
     };
 

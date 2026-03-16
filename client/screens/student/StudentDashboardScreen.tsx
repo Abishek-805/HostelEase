@@ -26,7 +26,7 @@ import { ThemedText } from "@/components/ThemedText";
 import { ThemedView } from "@/components/ThemedView";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTheme } from "@/hooks/useTheme";
-import { getQueryFn } from "@/lib/query-client";
+import { apiRequest, getQueryFn } from "@/lib/query-client";
 import { Colors, Spacing, BorderRadius, Shadows } from "@/constants/theme";
 import { StudentStackParamList } from "@/navigation/StudentTabNavigator";
 
@@ -210,22 +210,25 @@ export default function StudentDashboardScreen() {
     try {
       const lastSeenCount = await AsyncStorage.getItem(`@last_seen_announcements_${user?.id}`);
       const currentCount = (announcements as any[]).length;
-      if (!lastSeenCount || parseInt(lastSeenCount) < currentCount) {
-        setHasUnread(true);
-      } else {
-        setHasUnread(false);
+      const announcementUnread = !lastSeenCount || parseInt(lastSeenCount) < currentCount;
+
+      let gateUnread = false;
+      try {
+        const notificationResp = await apiRequest("GET", "/api/notifications/unread-count");
+        const notificationJson = await notificationResp.json();
+        gateUnread = Number(notificationJson?.unreadCount || 0) > 0;
+      } catch {
+        gateUnread = false;
       }
+
+      setHasUnread(announcementUnread || gateUnread);
     } catch (e) {
       console.error(e);
     }
   };
 
   const handleNotificationPress = async () => {
-    if (announcements) {
-      await AsyncStorage.setItem(`@last_seen_announcements_${user?.id}`, (announcements as any[]).length.toString());
-      setHasUnread(false);
-    }
-    navigation.navigate("Announcements");
+    navigation.navigate("StudentNotifications");
   };
 
   const getGreeting = () => {

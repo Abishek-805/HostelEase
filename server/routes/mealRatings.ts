@@ -73,7 +73,7 @@ router.get('/item/:menuItemId', authMiddleware, async (req: any, res) => {
 // Admin stats: Get rating trends
 router.get('/admin/stats', authMiddleware, async (req: any, res) => {
     try {
-        if (req.user.role !== 'admin') {
+        if (req.user.role?.toLowerCase() !== 'admin') {
             return res.status(403).json({ error: 'Admin only' });
         }
 

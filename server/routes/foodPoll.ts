@@ -61,7 +61,7 @@ router.get('/:pollId', authMiddleware, async (req: any, res) => {
 // POST create new poll (admin only)
 router.post('/', authMiddleware, async (req: any, res) => {
   try {
-    if (req.user?.role !== 'admin') {
+    if (req.user?.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Only admins can create polls' });
     }
 
@@ -251,7 +251,7 @@ router.get('/:pollId/export', authMiddleware, async (req: any, res) => {
 // DELETE close poll (admin only)
 router.delete('/:pollId', authMiddleware, async (req: any, res) => {
   try {
-    if (req.user?.role !== 'admin') {
+    if (req.user?.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Only admins can close polls' });
     }
 

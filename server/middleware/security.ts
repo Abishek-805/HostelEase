@@ -36,18 +36,35 @@ export function setupHelmet(app: express.Application) {
  * 2️⃣ Rate Limiting - Protect API endpoints
  */
 export function setupRateLimiter(app: express.Application) {
+  const devWindowMs = Number(process.env.API_RATE_LIMIT_WINDOW_MS_DEV || 60_000);
+  const prodWindowMs = Number(process.env.API_RATE_LIMIT_WINDOW_MS || 15 * 60 * 1000);
+  const devMax = Number(process.env.API_RATE_LIMIT_MAX_DEV || 1200);
+  const prodMax = Number(process.env.API_RATE_LIMIT_MAX || 600);
+
+  const windowMs = isProduction ? prodWindowMs : devWindowMs;
+  const max = isProduction ? prodMax : devMax;
+
   const limiter = rateLimit({
-    windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 100, // 100 requests per windowMs
+    windowMs,
+    max,
     message: {
       error: "Too many requests from this IP, please try again later.",
-      retryAfter: "15 minutes",
+      retryAfter: `${Math.ceil(windowMs / 1000)} seconds`,
     },
     standardHeaders: true, // Return rate limit info in `RateLimit-*` headers
     legacyHeaders: false, // Disable `X-RateLimit-*` headers
     skip: (req: Request) => {
       // Skip rate limiting for non-API routes and CORS preflight
-      return !req.path.startsWith("/api") || req.method === "OPTIONS";
+      if (!req.path.startsWith("/api") || req.method === "OPTIONS") {
+        return true;
+      }
+
+      // Health endpoints are polled by clients and should not contribute to API throttling.
+      if (req.path === "/api/health" || req.path === "/api/gate/health") {
+        return true;
+      }
+
+      return false;
     },
   });
 

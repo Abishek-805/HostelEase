@@ -109,7 +109,7 @@ function AppContent() {
     void checkBackend();
     const interval = setInterval(() => {
       void checkBackend();
-    }, 15000);
+    }, 60000);
 
     return () => {
       mounted = false;

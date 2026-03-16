@@ -42,19 +42,23 @@ export default function GatekeeperOutsideListScreen() {
     setLoading(true);
     setErrorMessage(null);
     try {
-      const [outsideResponse, approvedResponse] = await Promise.all([
-        gateApiRequest("GET", "/gate/outside"),
-        gateApiRequest("GET", "/gate/passes/approved"),
+      const results = await Promise.allSettled([
+        gateApiRequest("GET", "/gate/outside").then(r => r.json()),
+        gateApiRequest("GET", "/gate/passes/approved").then(r => r.json()),
       ]);
 
-      const outsideData = await outsideResponse.json();
-      const approvedData = await approvedResponse.json();
+      const [outsideResult, approvedResult] = results;
 
-      if (!outsideResponse.ok) throw new Error(outsideData.error || "Failed to load");
-      if (!approvedResponse.ok) throw new Error(approvedData.error || "Failed to load approved passes");
+      if (outsideResult.status === "fulfilled") {
+        setItems(outsideResult.value.students || []);
+      } else {
+        throw new Error(outsideResult.reason?.message || "Failed to load outside list");
+      }
 
-      setItems(outsideData.students || []);
-      setApprovedPasses(approvedData.passes || []);
+      if (approvedResult.status === "fulfilled") {
+        setApprovedPasses(approvedResult.value.passes || []);
+      }
+      // approved passes failing is non-critical, keep going
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to load";
       setErrorMessage(message);

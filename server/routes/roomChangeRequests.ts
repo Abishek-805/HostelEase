@@ -11,7 +11,7 @@ router.get('/user/:userId', authMiddleware, async (req: any, res) => {
     try {
         // Security: Ensure user is viewing their own requests OR is an admin of the same block
         if (req.user.id !== req.params.userId) {
-            if (req.user.role !== 'admin') {
+            if (req.user.role?.toLowerCase() !== 'admin') {
                 return res.status(403).json({ error: 'Unauthorized' });
             }
 
@@ -83,7 +83,7 @@ router.post('/', authMiddleware, async (req: any, res) => {
 // Admin: Get all requests for a hostel block
 router.get('/hostel/:hostelBlock', authMiddleware, async (req: any, res) => {
     try {
-        if (req.user.role !== 'admin') {
+        if (req.user.role?.toLowerCase() !== 'admin') {
             return res.status(403).json({ error: 'Admin only' });
         }
 
@@ -104,7 +104,7 @@ router.get('/hostel/:hostelBlock', authMiddleware, async (req: any, res) => {
 // Admin: Update request status
 router.put('/:id', authMiddleware, async (req: any, res) => {
     try {
-        if (req.user.role !== 'admin') {
+        if (req.user.role?.toLowerCase() !== 'admin') {
             return res.status(403).json({ error: 'Admin only' });
         }
 

@@ -4,7 +4,7 @@ export interface IUser extends Document {
   name: string;
   registerId: string;
   password: string;
-  role: "student" | "admin" | "gatekeeper";
+  role: "student" | "admin" | "gatekeeper" | "STUDENT" | "ADMIN" | "GATEKEEPER";
   hostelBlock: string;
   gateNumber?: number;
   roomNumber?: string;
@@ -19,7 +19,7 @@ const UserSchema = new Schema({
   password: { type: String, required: true },
   role: {
     type: String,
-    enum: ["student", "admin", "gatekeeper"],
+    enum: ["student", "admin", "gatekeeper", "STUDENT", "ADMIN", "GATEKEEPER"],
     required: true,
   },
   hostelBlock: {

@@ -26,7 +26,7 @@ router.get('/', async (req: any, res) => {
   try {
     const { week, forDate, mealType, hostelBlock: requestedBlock } = req.query;
     // Prefer the user's block. Allow override only for admins/debugging
-    const uBlock = (req.user?.role === 'admin' && requestedBlock) ? requestedBlock : req.user?.hostelBlock;
+    const uBlock = (req.user?.role?.toLowerCase() === 'admin' && requestedBlock) ? requestedBlock : req.user?.hostelBlock;
 
     const query: any = {};
 
@@ -234,7 +234,7 @@ router.patch('/:id/status', async (req: any, res) => {
   try {
     const uBlock = req.user.hostelBlock;
     const { status, adminRemarks, scheduledDate } = req.body;
-    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
+    if (req.user.role?.toLowerCase() !== 'admin') return res.status(403).json({ error: 'Admin only' });
 
     const suggestion = await MenuSuggestion.findOne({ _id: req.params.id, hostelBlock: uBlock });
     if (!suggestion) return res.status(404).json({ error: 'Suggestion not found or unauthorized' });
@@ -287,7 +287,7 @@ router.patch('/:id/status', async (req: any, res) => {
 // GET /export/kitchen (Export Approved/Scheduled for the week)
 router.get('/export/kitchen', async (req: any, res) => {
   try {
-    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
+    if (req.user.role?.toLowerCase() !== 'admin') return res.status(403).json({ error: 'Admin only' });
     const uBlock = req.user.hostelBlock;
 
     const { week, year } = getWeekNumber(new Date());
@@ -362,7 +362,7 @@ router.get('/export/kitchen', async (req: any, res) => {
 // GET /export/excel (Top 4 per category, per day)
 router.get('/export/excel', async (req: any, res) => {
   try {
-    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
+    if (req.user.role?.toLowerCase() !== 'admin') return res.status(403).json({ error: 'Admin only' });
     const uBlock = req.user.hostelBlock;
 
     const { week, year } = getWeekNumber(new Date());

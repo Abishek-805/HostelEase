@@ -13,6 +13,8 @@ export const authMiddleware = (req: any, res: any, next: any) => {
     console.log(`🟢 authMiddleware: Auth header found: ${authHeader.substring(0, 30)}...`);
     const token = authHeader.split(" ")[1];
     const decoded = jwt.verify(token, JWT_SECRET) as any;
+    // Normalize role to lowercase for consistent downstream checks
+    decoded.role = String(decoded.role).toLowerCase();
     console.log(`✅ authMiddleware: Token verified for user ${decoded.id}, role: ${decoded.role}`);
     req.user = decoded;
     next();

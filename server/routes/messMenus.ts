@@ -64,7 +64,7 @@ router.get('/:date', authMiddleware, async (req: any, res) => {
 // Create mess menu (Admin Only - Scoped)
 router.post('/', authMiddleware, async (req: any, res) => {
   try {
-    if (req.user.role !== 'admin') {
+    if (req.user.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 
@@ -87,7 +87,7 @@ router.post('/', authMiddleware, async (req: any, res) => {
 // Update mess menu (Admin Only - Scoped)
 router.put('/:id', authMiddleware, async (req: any, res) => {
   try {
-    if (req.user.role !== 'admin') {
+    if (req.user.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 
@@ -110,7 +110,7 @@ router.put('/:id', authMiddleware, async (req: any, res) => {
 // Delete mess menu (Admin Only - Scoped)
 router.delete('/:id', authMiddleware, async (req: any, res) => {
   try {
-    if (req.user.role !== 'admin') {
+    if (req.user.role?.toLowerCase() !== 'admin') {
       return res.status(403).json({ error: 'Admin only' });
     }
 

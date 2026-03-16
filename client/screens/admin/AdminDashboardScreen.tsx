@@ -94,8 +94,8 @@ export default function AdminDashboardScreen() {
     refetchOnReconnect: true,
     refetchOnWindowFocus: true,
   });
-  const { data: hostelSettings } = useQuery({ 
-    queryKey: ['hostel-settings', user?.hostelBlock], 
+  const { data: hostelSettings } = useQuery({
+    queryKey: ['hostel-settings', user?.hostelBlock],
     queryFn: getQueryFn({ on401: 'returnNull' }),
     enabled: !!user?.hostelBlock,
     refetchOnMount: true,
@@ -126,7 +126,8 @@ export default function AdminDashboardScreen() {
   const CAROUSEL_ITEMS = [
     { id: 1, title: "Hostel Occupancy", subtitle: "Block A is almost full", bg: [Colors.primary.main, Colors.primary.pressed], icon: "home" },
     { id: 2, title: "Leave Approvals", subtitle: "New requests pending", bg: [Colors.status.warning, "#d97706"], icon: "clock" },
-    { id: 3, title: "Maintenance", subtitle: "3 Reports resolved", bg: [Colors.secondary.main, Colors.secondary.pressed], icon: "tool" },
+    { id: 3, title: "Gate Management", subtitle: "Manage student movement", bg: [Colors.secondary.main, Colors.secondary.pressed], icon: "shield" },
+    { id: 4, title: "Maintenance", subtitle: "3 Reports resolved", bg: [Colors.status.info, Colors.status.info + '99'], icon: "tool" },
   ];
 
   const infiniteCarouselData = useMemo(() => {
@@ -242,6 +243,7 @@ export default function AdminDashboardScreen() {
 
         <ThemedText type="h3" style={styles.sectionTitle}>Quick Actions</ThemedText>
         <Animated.View entering={FadeInDown.delay(300)} style={styles.actionsGrid}>
+          <Pressable style={[styles.actionCard, { backgroundColor: theme.backgroundSecondary }]} onPress={() => navigation.getParent()?.navigate("ApprovalsTab", { screen: "GateDashboard" })}><View style={[styles.actionIcon, { backgroundColor: Colors.primary.main + '20' }]}><Feather name="shield" size={24} color={Colors.primary.main} /></View><ThemedText type="body" style={styles.actionText}>Gate Pass</ThemedText></Pressable>
           <Pressable style={[styles.actionCard, { backgroundColor: theme.backgroundSecondary }]} onPress={() => navigation.getParent()?.navigate("ManageTab", { screen: "ManageRooms" })}><View style={[styles.actionIcon, { backgroundColor: Colors.primary.main + '20' }]}><Feather name="home" size={24} color={Colors.primary.main} /></View><ThemedText type="body" style={styles.actionText}>Room Allotment</ThemedText></Pressable>
           <Pressable style={[styles.actionCard, { backgroundColor: theme.backgroundSecondary }]} onPress={() => navigation.getParent()?.navigate("ManageTab", { screen: "ManageMenu" })}><View style={[styles.actionIcon, { backgroundColor: Colors.primary.main + '20' }]}><Feather name="book-open" size={24} color={Colors.primary.main} /></View><ThemedText type="body" style={styles.actionText}>Manage Menu</ThemedText></Pressable>
           <Pressable style={[styles.actionCard, { backgroundColor: theme.backgroundSecondary }]} onPress={() => navigation.getParent()?.navigate("AttendanceTab")}><View style={[styles.actionIcon, { backgroundColor: Colors.status.success + '20' }]}><Feather name="calendar" size={24} color={Colors.status.success} /></View><ThemedText type="body" style={styles.actionText}>Attendance</ThemedText></Pressable>
@@ -304,6 +306,7 @@ export default function AdminDashboardScreen() {
                 {adminStats.pendingLeaveCount > 0 && (<Pressable style={[styles.notifItem, { backgroundColor: Colors.status.warning + '10' }]} onPress={() => { setShowNotifications(false); navigation.getParent()?.navigate("ApprovalsTab"); }}><Feather name="clock" size={20} color={Colors.status.warning} /><View style={{ flex: 1 }}><ThemedText type="bodySmall" style={{ fontWeight: '600' }}>Pending Leave Requests</ThemedText><ThemedText type="caption" secondary>{adminStats.pendingLeaveCount} students waiting for approval</ThemedText></View><Feather name="chevron-right" size={16} color={theme.textSecondary} /></Pressable>)}
                 {adminStats.openComplaintCount > 0 && (<Pressable style={[styles.notifItem, { backgroundColor: Colors.status.error + '10' }]} onPress={() => { setShowNotifications(false); navigation.navigate("ComplaintManagement"); }}><Feather name="alert-circle" size={20} color={Colors.status.error} /><View style={{ flex: 1 }}><ThemedText type="bodySmall" style={{ fontWeight: '600' }}>Unresolved Complaints</ThemedText><ThemedText type="caption" secondary>{adminStats.openComplaintCount} complaints need attention</ThemedText></View><Feather name="chevron-right" size={16} color={theme.textSecondary} /></Pressable>)}
                 {adminStats.pendingRoomChanges > 0 && (<Pressable style={[styles.notifItem, { backgroundColor: Colors.secondary.main + '10' }]} onPress={() => { setShowNotifications(false); navigation.getParent()?.navigate("ApprovalsTab", { screen: "RoomChangeApprovals" }); }}><Feather name="home" size={20} color={Colors.secondary.main} /><View style={{ flex: 1 }}><ThemedText type="bodySmall" style={{ fontWeight: '600' }}>Room Change Requests</ThemedText><ThemedText type="caption" secondary>{adminStats.pendingRoomChanges} requests waiting for approval</ThemedText></View><Feather name="chevron-right" size={16} color={theme.textSecondary} /></Pressable>)}
+                <Pressable style={[styles.notifItem, { backgroundColor: Colors.primary.main + '10' }]} onPress={() => { setShowNotifications(false); navigation.navigate("Notifications" as any); }}><Feather name="alert-triangle" size={20} color={Colors.primary.main} /><View style={{ flex: 1 }}><ThemedText type="bodySmall" style={{ fontWeight: '600' }}>Late Return Alerts</ThemedText><ThemedText type="caption" secondary>View all gate pass notifications</ThemedText></View><Feather name="chevron-right" size={16} color={theme.textSecondary} /></Pressable>
               </View>
             ) : (
               <View style={{ padding: 20, alignItems: 'center' }}>
